@@ -2,7 +2,7 @@
 import type { PracticeSnapshot } from '~/composables/usePractice'
 
 /**
- * 底部跟随状态条：当前音、进度与麦克风提示。
+ * 底部练习状态条：当前音、进度与输入提示。
  *
  * 开始、暂停、结束等操作都在右侧栏；这里只读展示，不占用手势。
  */
@@ -13,25 +13,21 @@ const props = defineProps<{
 const currentLabel = computed(() => {
   const snapshot = props.snapshot
   if (snapshot === null) return ''
-  if (snapshot.phase === 'done') return '完成'
   return snapshot.current?.label ?? '—'
 })
 
 const progressLabel = computed(() => {
   const snapshot = props.snapshot
-  if (snapshot === null) return '跟随练习'
-  if (snapshot.phase === 'done') return '跟随练习 · 全曲完成'
-  if (snapshot.total === 0) return '跟随练习'
-  return `跟随练习 · 第 ${snapshot.position + 1} / ${snapshot.total} 音`
+  if (snapshot === null || snapshot.total === 0) return '练习'
+  return `练习 · 第 ${snapshot.position + 1} / ${snapshot.total} 音`
 })
 
 const statusLabel = computed(() => {
   const snapshot = props.snapshot
   if (snapshot === null) return ''
-  if (snapshot.phase === 'error') return '麦克风不可用'
-  if (snapshot.phase === 'starting') return '正在打开麦克风'
+  if (snapshot.phase === 'error') return '输入不可用'
+  if (snapshot.phase === 'starting') return '正在准备输入'
   if (snapshot.phase === 'paused') return '已暂停'
-  if (snapshot.phase === 'done') return '已完成'
   return '正在聆听'
 })
 
@@ -81,7 +77,7 @@ const percent = computed(() => {
           :aria-valuemin="0"
           :aria-valuemax="snapshot?.total ?? 0"
           :aria-valuenow="snapshot?.position ?? 0"
-          aria-label="跟随进度"
+          aria-label="练习进度"
         >
           <div
             class="h-full bg-amber-700 transition-[width] duration-300"

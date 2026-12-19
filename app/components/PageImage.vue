@@ -2,22 +2,43 @@
 import { handColor } from '~/lib/audio/practice'
 
 /**
- * 曲谱页面图：只画当前选中的音符和跟随时每只手的三角箭头。
+ * Image page: only the selected note and the follow-mode arrows are drawn.
  *
- * 页面图直接放进 `<img>`，定位与箭头用一层同样大小的 SVG 覆盖；这样多页纵向
- * 排列时不用为每页维护一张全尺寸 canvas，音符锚点也能被自动滚动直接查询。
+ * The page image sits in a plain `<img>` and a same-sized SVG overlay holds
+ * positioning anchors and arrows. Vertically stacked pages need no per-page
+ * canvas and note anchors can be queried directly by auto-scroll.
+ *
+ * `page` is the page coordinate space of sidecar locations; the displayed image
+ * may be the original page whose natural size (`imageSize`) differs from that
+ * space. Without `page`, `imageSize` is used as the coordinate fallback.
+ *
+ * `rows` are the visual system bands derived from sidecar staff geometry (or
+ * clustered location bands) in the same coordinate space; each band renders an
+ * invisible `data-scroll-row` marker and anchors share the row id so the page
+ * can follow rows instead of individual note positions.
  */
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   imageUrl: string | null
   page: { width: number, height: number } | null
-  /** 每个音符一个定位点；`null` 表示识别阶段没有给出位置。 */
+  /** Original image natural size; exposed on the img and used as coordinate fallback when page is missing. */
+  imageSize?: { width: number, height: number } | null
+  /** One location per note; `null` means recognition had no position. */
   locations: ({ x: number, y: number } | null)[]
+  /** Visual row bands in page coordinates. */
+  rows: { id: string, top: number, bottom: number }[]
+  /** Row id per note (`null` when unknown). */
+  noteRows: (string | null)[]
   selectedIndex: number | null
-  /** 跟随模式里每只手的当前目标：音符序号与手序号（决定箭头颜色）。 */
+  /** Follow-mode current targets per hand: note index and hand index (arrow color). */
   activeTargets: { index: number, hand: number }[]
-}>()
+}>(), {
+  imageSize: null
+})
 
 const emit = defineEmits<{ select: [index: number] }>()
+
+/** 坐标换算用的页面尺寸：优先侧车页面，没有时退回原图自然尺寸。 */
+const space = computed(() => props.page ?? props.imageSize ?? null)
 
 const selection = computed(() => {
   const index = props.selectedIndex
@@ -36,10 +57,10 @@ const arrows = computed(() => {
   return list
 })
 
-const scale = computed(() => (props.page === null ? 1 : props.page.width / 1200))
+const scale = computed(() => (space.value === null ? 1 : space.value.width / 1200))
 
 function onClick(event: MouseEvent): void {
-  const page = props.page
+  const page = space.value
   if (page === null) return
   const element = event.currentTarget as HTMLElement | null
   if (element === null) return
@@ -68,15 +89,17 @@ function onClick(event: MouseEvent): void {
     class="relative bg-white"
     @click="onClick"
   >
-    <template v-if="page !== null">
+    <template v-if="space !== null">
       <img
         v-if="imageUrl !== null"
         :src="imageUrl"
         alt=""
         class="block h-auto w-full select-none"
         data-test="page-image"
-        :data-page-width="page.width"
-        :data-page-height="page.height"
+        :data-page-width="space.width"
+        :data-page-height="space.height"
+        :data-image-width="imageSize?.width ?? undefined"
+        :data-image-height="imageSize?.height ?? undefined"
       >
       <div
         v-else
@@ -87,11 +110,23 @@ function onClick(event: MouseEvent): void {
 
       <svg
         class="pointer-events-none absolute inset-0 size-full"
-        :viewBox="`0 0 ${page.width} ${page.height}`"
+        :viewBox="`0 0 ${space.width} ${space.height}`"
         preserveAspectRatio="none"
         aria-hidden="true"
       >
-        <!-- 每个有定位的音符留一个透明锚点，自动滚动按它找位置。 -->
+        <!-- Invisible row band markers: the page scrolls these bands by row id. -->
+        <rect
+          v-for="row in rows"
+          :key="`row-${row.id}`"
+          x="0"
+          :y="row.top"
+          :width="space.width"
+          :height="Math.max(1, row.bottom - row.top)"
+          fill="transparent"
+          :data-scroll-row="row.id"
+        />
+
+        <!-- Each located note gets a transparent anchor; auto-scroll reads its row. -->
         <template
           v-for="(location, index) in locations"
           :key="`anchor-${index}`"
@@ -103,6 +138,7 @@ function onClick(event: MouseEvent): void {
             r="2"
             fill="transparent"
             :data-note-anchor="index"
+            :data-note-row="noteRows[index] ?? undefined"
           />
         </template>
 

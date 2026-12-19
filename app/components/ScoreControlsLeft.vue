@@ -1,16 +1,25 @@
 <script setup lang="ts">
 import type { HandMode } from '~/lib/audio/score'
 import { handColor } from '~/lib/audio/practice'
+import type { ScoreView } from '~/lib/db/annotations'
 import { MAX_BPM, MIN_BPM, RHYTHM_PATTERNS, rhythmLabel } from '~/lib/db/settings'
 
 /**
- * 左侧栏：节拍器与声部筛选。
+ * 左侧栏：视图切换、节拍器与声部筛选。
  *
- * 节拍器开关、节奏型、BPM 与拍点指示都留在这里，练习时不用离开乐谱。
- * BPM 与节奏型都用对话框输入，移动端不会被软键盘顶开；声部筛选只在双手谱出现，
- * 左右手各有一个手形图标，激活时用与箭头一致的颜色。
+ * 视图按钮只显示当前视图（简谱 / 五线谱 / 原图），点开后在对话框里切换；
+ * 有图片页的曲谱才有原图可选。节拍器开关、节奏型、BPM 与拍点指示都留在
+ * 这里，练习时不用离开乐谱。BPM 与节奏型都用对话框输入，移动端不会被
+ * 软键盘顶开；声部筛选只在双手谱出现，左右手各有一个手形图标，激活时用
+ * 与箭头一致的颜色。
+ *
+ * The view-switch button icon follows the current view (jianpu: list-music,
+ * staff: music, image: image) while keeping its text label and aria-label.
  */
 const props = defineProps<{
+  view: ScoreView
+  /** 当前曲谱可用的视图：有图片页时包含原图，结构化乐谱只有简谱与五线谱。 */
+  availableViews: ScoreView[]
   bpm: number
   beats: number
   beatType: number
@@ -22,12 +31,36 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
+  selectView: [view: ScoreView]
   toggleMetronome: []
   adjustBpm: [delta: number]
   setBpm: [value: number]
   setRhythm: [beats: number, beatType: number]
   selectHand: [hand: number]
 }>()
+
+const VIEW_OPTIONS: readonly { view: ScoreView, label: string, icon: string }[] = [
+  { view: 'jianpu', label: '简谱', icon: 'i-lucide-list-music' },
+  { view: 'staff', label: '五线谱', icon: 'i-lucide-music' },
+  { view: 'image', label: '原图', icon: 'i-lucide-image' }
+]
+
+const viewOpen = ref(false)
+const currentViewOption = computed(() => VIEW_OPTIONS.find(option => option.view === props.view))
+const viewLabel = computed(() => currentViewOption.value?.label ?? '视图')
+const viewIcon = computed(() => currentViewOption.value?.icon ?? 'i-lucide-layout-grid')
+const viewOptions = computed(() => VIEW_OPTIONS
+  .filter(option => props.availableViews.includes(option.view))
+  .map(option => ({
+    ...option,
+    active: option.view === props.view,
+    test: `view-option-${option.view}`
+  })))
+
+function chooseView(next: ScoreView): void {
+  emit('selectView', next)
+  viewOpen.value = false
+}
 
 const dots = computed(() => Math.min(8, Math.max(1, Math.round(props.beats))))
 const label = computed(() => rhythmLabel(props.beats, props.beatType))
@@ -114,6 +147,15 @@ function chooseRhythm(beats: number, beatType: number): void {
     class="sticky top-14 z-10 flex w-12 shrink-0 flex-col items-center gap-1 py-2"
     aria-label="节拍器与声部"
   >
+    <RailButton
+      :icon="viewIcon"
+      :label="viewLabel"
+      test="view-switch"
+      @press="viewOpen = true"
+    />
+
+    <div class="my-0.5 h-px w-7 bg-default" />
+
     <RailButton
       icon="i-lucide-metronome"
       label="节拍器"
@@ -268,6 +310,42 @@ function chooseRhythm(beats: number, beatType: number): void {
             data-test="bpm-confirm"
             @click="commitBpm"
           />
+        </div>
+      </template>
+    </UModal>
+
+    <UModal v-model:open="viewOpen">
+      <template #header>
+        <h2 class="text-base font-semibold">
+          选择乐谱视图
+        </h2>
+      </template>
+      <template #body>
+        <div class="grid gap-2">
+          <button
+            v-for="option in viewOptions"
+            :key="option.view"
+            type="button"
+            class="flex items-center justify-between rounded-lg border px-4 py-3 text-left transition-colors"
+            :class="option.active
+              ? 'border-amber-500 bg-amber-50 text-amber-900'
+              : 'border-default text-default hover:bg-elevated'"
+            :data-test="option.test"
+            @click="chooseView(option.view)"
+          >
+            <span class="flex items-center gap-2 text-lg font-semibold">
+              <UIcon
+                :name="option.icon"
+                class="size-5"
+              />
+              {{ option.label }}
+            </span>
+            <UIcon
+              v-if="option.active"
+              name="i-lucide-check"
+              class="size-5"
+            />
+          </button>
         </div>
       </template>
     </UModal>

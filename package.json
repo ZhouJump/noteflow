@@ -13,6 +13,7 @@
     "check:recognition": "node scripts/check-recognition.mjs",
     "check:score": "node scripts/check-score.mjs",
     "check:tracker": "node scripts/check-tracker.mjs",
+    "check:piano": "node scripts/check-piano.mjs",
     "check:practice": "node scripts/check-practice.mjs",
     "check:scoring": "node scripts/check-scoring.mjs",
     "check:size": "node scripts/check-bundle-size.mjs"

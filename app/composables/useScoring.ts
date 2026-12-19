@@ -1,11 +1,17 @@
 /**
- * 评分模式的麦克风循环：与 `usePractice` 一样使用 Pitchy 取帧，但把帧交给
- * `ScoreTracker` 按 BPM 时间线判定。首个音落下前一直等待，之后按时间线推进。
+ * 评分模式的输入循环：与 `usePractice` 一样取音高帧（麦克风经 Pitchy 检测，或 MIDI 键盘按键），
+ * 把帧交给 `ScoreTracker` 按 BPM 时间线判定。首个音落下前一直等待，之后按时间线推进。
  *
- * 暂停时保留麦克风但停止取帧；继续时回到等待状态，等下一个未判音落下后重新
+ * 暂停时保留麦克风 / MIDI 设备但停止取帧；继续时回到等待状态，等下一个未判音落下后重新
  * 建立时间原点。切到后台或离开页面会直接取消本次评分，不留下半份成绩。
  */
 
+import {
+  describeMidiError,
+  openMidiSession,
+  type InputMode,
+  type MidiSession
+} from '~/lib/audio/midi'
 import { describeMicrophoneError } from '~/lib/audio/microphone'
 import { buildPracticeTargets } from '~/lib/audio/practice'
 import { filterTargetsByHand, type HandMode } from '~/lib/audio/score'
@@ -53,6 +59,7 @@ export function useScoring(
   const paused = computed(() => phase.value === 'paused')
 
   let tracker: ScoreTracker | null = null
+  let midi: MidiSession | null = null
   let stream: MediaStream | null = null
   let context: AudioContext | null = null
   let timer: number | null = null
@@ -67,6 +74,10 @@ export function useScoring(
     if (timer !== null) {
       clearTimeout(timer)
       timer = null
+    }
+    if (midi !== null) {
+      midi.close()
+      midi = null
     }
     if (stream !== null) {
       for (const track of stream.getTracks()) track.stop()
@@ -101,8 +112,34 @@ export function useScoring(
     snapshot.value = emptySnapshot('error', total, message)
   }
 
-  /** 打开麦克风并开始取帧；token 丢弃已经被停止或替换的会话。 */
-  async function listen(token: number): Promise<void> {
+  /** 打开输入（麦克风或 MIDI）并开始取帧；token 丢弃已经被停止或替换的会话。 */
+  async function listen(token: number, input: InputMode): Promise<void> {
+    if (input === 'midi') {
+      const session = await openMidiSession()
+      if (token !== generation) {
+        session.close()
+        return
+      }
+      midi = session
+      runningLoop = true
+      const tick = (): void => {
+        if (!runningLoop || tracker === null || token !== generation) return
+        const at = performance.now()
+        const state = tracker.push(session.frame(at))
+        publish(state)
+        if (state.phase === 'finished') {
+          summary.value = tracker.summary()
+          release()
+          return
+        }
+        // 扣掉处理本身的耗时，稳定地按 FRAME_MS 取帧，不让延迟越积越多。
+        timer = window.setTimeout(tick, Math.max(0, FRAME_MS - (performance.now() - at)))
+      }
+      tickFn = tick
+      tick()
+      return
+    }
+
     const media = navigator.mediaDevices
     if (media === undefined) {
       throw new Error('这个页面用不了麦克风。请安装成应用后打开，或换一个浏览器试试。')
@@ -173,7 +210,7 @@ export function useScoring(
     tick()
   }
 
-  async function start(): Promise<void> {
+  async function start(input: InputMode = 'microphone'): Promise<void> {
     if (phase.value === 'waiting' || phase.value === 'running' || phase.value === 'paused') return
     const token = ++generation
     error.value = null
@@ -190,15 +227,15 @@ export function useScoring(
     snapshot.value = tracker.start()
     phase.value = 'waiting'
     try {
-      await listen(token)
+      await listen(token, input)
       if (token !== generation) return
     } catch (exception) {
       if (token !== generation) return
-      fail(describeMicrophoneError(exception), scoreNotes.length)
+      fail(input === 'midi' ? describeMidiError(exception) : describeMicrophoneError(exception), scoreNotes.length)
     }
   }
 
-  /** 暂停取帧但保留麦克风；继续时回到等待下一个待判音。 */
+  /** 暂停取帧但保留麦克风 / MIDI 设备；继续时回到等待下一个待判音。 */
   function pause(): void {
     if ((phase.value !== 'waiting' && phase.value !== 'running') || tracker === null) return
     runningLoop = false
@@ -206,13 +243,17 @@ export function useScoring(
       clearTimeout(timer)
       timer = null
     }
+    // 暂停期间的按键不算数；继续时再清一次，避免暂停前后的音被算进同一次起音。
+    midi?.reset()
     publish(tracker.pause(performance.now()))
   }
 
   function resume(): void {
-    if (phase.value !== 'paused' || tracker === null || context === null || tickFn === null) return
+    if (phase.value !== 'paused' || tracker === null || tickFn === null) return
+    if (context === null && midi === null) return
+    midi?.reset()
     publish(tracker.resume(performance.now()))
-    void context.resume().catch(() => {})
+    if (context !== null) void context.resume().catch(() => {})
     runningLoop = true
     tickFn()
   }
@@ -251,9 +292,9 @@ export function useScoring(
     lastKey = ''
   }
 
-  async function restart(): Promise<void> {
+  async function restart(input: InputMode = 'microphone'): Promise<void> {
     reset()
-    await start()
+    await start(input)
   }
 
   if (import.meta.client) {

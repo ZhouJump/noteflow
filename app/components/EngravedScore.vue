@@ -4,9 +4,12 @@ import { NOTE_ID_PREFIX } from '~/lib/musicxml/display'
 import { renderMusicXml, type RenderedScore } from '~/lib/verovio'
 
 /**
- * Verovio 渲染出的乐谱。渲染副本里的每个音符带 `nf-<序号>` id，点击元素即可把
- * 选择回传给页面；选中的音符只改填充色，不移动任何元素。跟随时每只手在目标
- * 音符上方画一个三角箭头（不同颜色），并把它滚到屏幕中间。
+ * Verovio-rendered staff score. Each note in the render copy carries an `nf-<index>`
+ * id so clicks can select it; selection only changes fill color and never moves
+ * elements. During follow modes each hand gets a triangle arrow above its target
+ * note. Every paint adds `data-note-anchor="<index>"` to notes and
+ * `data-scroll-row="system-<n>"` to Verovio `g.system` groups; the score page owns
+ * row-based auto-scroll so only one shared scroll path runs for all views.
  */
 const props = defineProps<{
   xml: string
@@ -15,7 +18,7 @@ const props = defineProps<{
   currentTargets: { index: number, hand: number }[]
 }>()
 
-const emit = defineEmits<{ select: [index: number] }>()
+const emit = defineEmits<{ select: [index: number], rendered: [] }>()
 
 const surface = ref<HTMLElement | null>(null)
 const rendered = shallowRef<RenderedScore | null>(null)
@@ -24,8 +27,6 @@ const error = ref<string | null>(null)
 
 let token = 0
 let timer: ReturnType<typeof setTimeout> | null = null
-/** 上一次滚到的目标组合，避免每次 paint 都重复滚动。 */
-let followed: string | null = null
 let observer: ResizeObserver | null = null
 
 async function render(): Promise<void> {
@@ -38,6 +39,7 @@ async function render(): Promise<void> {
     rendered.value = output
     await nextTick()
     paint()
+    emit('rendered')
   } catch (exception) {
     if (current !== token) return
     rendered.value = null
@@ -62,6 +64,30 @@ function scheduleRender(): void {
 function paint(): void {
   const host = surface.value
   if (host === null) return
+  // Every note gets data-note-anchor and every Verovio system group gets
+  // data-scroll-row so the page can find the active note's visual system.
+  for (const element of host.querySelectorAll(`[id^="${NOTE_ID_PREFIX}"]`)) {
+    const index = element.id.slice(NOTE_ID_PREFIX.length)
+    if (element.getAttribute('data-note-anchor') !== index) {
+      element.setAttribute('data-note-anchor', index)
+    }
+  }
+  let systemIndex = 0
+  for (const element of host.querySelectorAll('g.system')) {
+    const rowId = `system-${systemIndex}`
+    if (element.getAttribute('data-scroll-row') !== rowId) {
+      element.setAttribute('data-scroll-row', rowId)
+    }
+    systemIndex += 1
+  }
+  // Mirror the system row id on each note anchor so every view exposes the
+  // same `data-note-row` lookup for the page's shared follow-scroll.
+  for (const element of host.querySelectorAll(`[id^="${NOTE_ID_PREFIX}"]`)) {
+    const rowId = element.closest('[data-scroll-row]')?.getAttribute('data-scroll-row')
+    if (rowId !== null && rowId !== undefined && element.getAttribute('data-note-row') !== rowId) {
+      element.setAttribute('data-note-row', rowId)
+    }
+  }
   for (const element of host.querySelectorAll('.nf-selected')) {
     element.classList.remove('nf-selected')
   }
@@ -73,18 +99,13 @@ function paint(): void {
   }
 
   const targets = props.currentTargets
-  if (targets.length === 0) {
-    followed = null
-    return
-  }
+  if (targets.length === 0) return
 
   const hostRect = host.getBoundingClientRect()
-  let first: Element | null = null
   for (const target of targets) {
     const id = CSS.escape(`${NOTE_ID_PREFIX}${target.index}`)
     const element = host.querySelector(`[id="${id}"]`)
     if (element === null) continue
-    first ??= element
     const rect = element.getBoundingClientRect()
     const arrow = document.createElement('span')
     arrow.className = 'nf-arrow'
@@ -96,12 +117,6 @@ function paint(): void {
     arrow.style.top = `${Math.max(16, rect.top - hostRect.top - 3)}px`
     host.append(arrow)
   }
-
-  if (first === null) return
-  const key = targets.map(target => `${target.index}:${target.hand}`).join(',')
-  if (followed === key) return
-  followed = key
-  first.scrollIntoView({ block: 'center', behavior: 'smooth' })
 }
 
 function onClick(event: MouseEvent): void {

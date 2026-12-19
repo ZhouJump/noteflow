@@ -14,6 +14,7 @@
 
 import { spawn } from 'node:child_process'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { registerHooks } from 'node:module'
 import { fileURLToPath } from 'node:url'
@@ -51,9 +52,13 @@ const flag = (name, fallback) => {
 const pureOnly = process.argv.includes('--pure')
 const base = flag('--url', 'http://127.0.0.1:3000').replace(/\/$/, '')
 const outDir = path.resolve(flag('--out', path.join(root, 'reference/artifacts/m7')))
-const BROWSER = process.env.BROWSER ?? '/usr/bin/microsoft-edge'
+const BROWSER = process.env.BROWSER ?? (process.platform === 'win32'
+  ? (fs.existsSync('C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe')
+      ? 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe'
+      : 'msedge')
+  : '/usr/bin/microsoft-edge')
 const PORT = Number(process.env.CDP_PORT ?? 9337)
-const workDir = fs.mkdtempSync('/tmp/noteflow-m7-')
+const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'noteflow-m7-'))
 const fixturePath = path.join(workDir, 'scoring.musicxml')
 const wavPath = path.join(workDir, 'scoring.wav')
 
@@ -410,7 +415,7 @@ async function waitFor(fn, timeout, label) {
 async function runBrowserChecks() {
   writeFixture()
   writeWav()
-  const profile = fs.mkdtempSync('/tmp/noteflow-m7-edge-')
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'noteflow-m7-edge-'))
   const browser = spawn(
     BROWSER,
     [
@@ -650,6 +655,32 @@ async function runBrowserChecks() {
 
     await click('[data-test="mode-score"]')
     await click('[data-test="transport-toggle"]')
+    const inputDialog = await waitFor(
+      () => evaluate('Boolean(document.querySelector(\'[data-test="input-dialog"]\'))'),
+      10_000,
+      'input dialog'
+    )
+    check('开始评分前先选择输入方式', inputDialog === true)
+    await waitFor(
+      () => evaluate('Boolean(document.querySelector(\'[data-test="input-microphone"]\'))'),
+      10_000,
+      'microphone option'
+    )
+    const scoringDialogText = await text('[data-test="input-dialog"]')
+    check(
+      '评分输入方式对话框不再显示底部说明',
+      scoringDialogText.includes('设备麦克风')
+      && scoringDialogText.includes('MIDI 键盘')
+      && !scoringDialogText.includes('选定后')
+      && !scoringDialogText.includes('不会重复询问'),
+      scoringDialogText.replace(/\s+/g, ' ').slice(0, 80)
+    )
+    await click('[data-test="input-microphone"]')
+    await waitFor(
+      () => evaluate('!document.querySelector(\'[data-test="input-dialog"]\')'),
+      10_000,
+      'input dialog closed'
+    )
     const waiting = await waitFor(async () => {
       const error = await text('[data-test="score-error"]')
       if (error.length > 0) throw new Error(error)
@@ -665,6 +696,38 @@ async function runBrowserChecks() {
       () => evaluate('Boolean(document.querySelector(\'[data-test="score-result"]\'))'),
       30_000,
       'score result'
+    )
+    const scoringIdle = await waitFor(async () => {
+      const state = await evaluate(`(() => {
+        const toggle = document.querySelector('[data-test="transport-toggle"]')
+        const stop = document.querySelector('[data-test="transport-stop"]')
+        return {
+          toggleLabel: toggle?.getAttribute('aria-label') ?? '',
+          toggleDisabled: toggle?.disabled === true,
+          stopLabel: stop?.getAttribute('aria-label') ?? '',
+          stopDisabled: stop?.disabled === true,
+          panel: Boolean(document.querySelector('[data-test="score-panel"]')),
+          hasRestartText: document.body.innerText.includes('重来')
+        }
+      })()`)
+      return state.toggleLabel === '开始'
+        && state.toggleDisabled === false
+        && state.stopLabel === '停止'
+        && state.stopDisabled === true
+        && state.panel === false
+        && state.hasRestartText === false
+        ? state
+        : null
+    }, 5_000, 'scoring transport idle')
+    check(
+      '评分完成后回到初始状态且没有重来',
+      scoringIdle.toggleLabel === '开始'
+      && scoringIdle.toggleDisabled === false
+      && scoringIdle.stopLabel === '停止'
+      && scoringIdle.stopDisabled === true
+      && scoringIdle.panel === false
+      && scoringIdle.hasRestartText === false,
+      `toggle=${scoringIdle.toggleLabel}${scoringIdle.toggleDisabled ? '(禁用)' : ''} / stop=${scoringIdle.stopLabel}${scoringIdle.stopDisabled ? '(禁用)' : ''} / 重来=${scoringIdle.hasRestartText}`
     )
     const resultText = await text('[data-test="score-result"]')
     const resultNotes = await count('[data-test="score-result-note"]')
@@ -730,6 +793,17 @@ async function runBrowserChecks() {
 
     // 暂停：继续后回到等待当前音，而不是沿用暂停前的时间线。
     await click('[data-test="transport-toggle"]')
+    await waitFor(
+      () => evaluate('Boolean(document.querySelector(\'[data-test="input-microphone"]\'))'),
+      10_000,
+      'input dialog after result'
+    )
+    await click('[data-test="input-microphone"]')
+    await waitFor(
+      () => evaluate('!document.querySelector(\'[data-test="input-dialog"]\')'),
+      10_000,
+      'input dialog closed after result'
+    )
     await waitFor(async () => {
       const phase = await evaluate('document.querySelector(\'[data-test="score-panel"]\')?.dataset.phase ?? \'\'')
       return phase === 'waiting' || phase === 'running' ? phase : ''
@@ -742,6 +816,8 @@ async function runBrowserChecks() {
       'score paused'
     )
     check('评分可以暂停', paused === 'paused', paused)
+    const pausedDialog = await count('[data-test="input-dialog"]')
+    check('暂停不弹出输入方式对话框', pausedDialog === 0, `${pausedDialog} 个输入对话框`)
     await click('[data-test="transport-toggle"]')
     const resumed = await waitFor(
       () => evaluate('document.querySelector(\'[data-test="score-panel"]\')?.dataset.phase ?? \'\'')
@@ -750,6 +826,8 @@ async function runBrowserChecks() {
       'score resumed waiting'
     )
     check('继续评分回到等待当前音', resumed === 'waiting', resumed)
+    const resumedDialog = await count('[data-test="input-dialog"]')
+    check('继续评分不弹出输入方式对话框', resumedDialog === 0, `${resumedDialog} 个输入对话框`)
     await click('[data-test="transport-stop"]')
 
     return { scoreId, score, resultNotes, meta, run, historyCount }

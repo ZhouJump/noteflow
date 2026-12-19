@@ -1,12 +1,12 @@
 /**
- * M6 验收：用真实浏览器和“假麦克风”走一遍 MusicXML 导入 → 跟随练习。
+ * M6 验收：用真实浏览器和“假麦克风”走一遍 MusicXML 导入 → 练习。
  *
  *   node scripts/check-practice.mjs [--url http://127.0.0.1:3000]
  *
  * 先启动开发服务器（pnpm dev）。脚本生成一份四拍双手的 MusicXML（右手 C5 D5 E5 F5，
  * 左手 C4 D4 E4 F4）和对应的 WAV，让 Edge 通过 `--use-file-for-fake-audio-capture`
  * 把 WAV 当作麦克风输入；应用走的是真实的 getUserMedia → AudioContext → Pitchy
- * → 跟踪器链路，不是页面里的测试钩子。
+ * → 跟踪器链路，不是页面里的测试钩子。开始练习时先确认输入方式对话框出现并选择麦克风。
  *
  * WAV 开头先反复只演奏右手 C5：验证没有同时按下两只手时游标停在第一个音；随后才是
  * 双手交替的八个音。验证：练习状态条出现、左右手各有一个目标箭头、单手中途不推进、
@@ -16,6 +16,7 @@
 
 import { spawn } from 'node:child_process'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -29,9 +30,13 @@ const flag = (name, fallback) => {
 
 const base = flag('--url', 'http://127.0.0.1:3000').replace(/\/$/, '')
 const outDir = path.resolve(flag('--out', path.join(root, 'reference/artifacts/m6')))
-const BROWSER = process.env.BROWSER ?? '/usr/bin/microsoft-edge'
+const BROWSER = process.env.BROWSER ?? (process.platform === 'win32'
+  ? (fs.existsSync('C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe')
+      ? 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe'
+      : 'msedge')
+  : '/usr/bin/microsoft-edge')
 const PORT = Number(process.env.CDP_PORT ?? 9336)
-const workDir = fs.mkdtempSync('/tmp/noteflow-m6-')
+const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'noteflow-m6-'))
 const fixturePath = path.join(workDir, 'practice.musicxml')
 const singlePath = path.join(workDir, 'single.musicxml')
 const wavPath = path.join(workDir, 'practice.wav')
@@ -54,7 +59,7 @@ function writeFixture() {
     .join('\n')
   const xml = `<?xml version="1.0" encoding="UTF-8"?>
 <score-partwise version="4.0">
-  <work><work-title>跟随测试</work-title></work>
+  <work><work-title>练习测试</work-title></work>
   <part-list>
     <score-part id="P1"><part-name>Piano</part-name></score-part>
   </part-list>
@@ -184,7 +189,7 @@ async function waitFor(fn, timeout, label) {
   throw new Error(`timeout: ${label}${lastError ? `（${lastError.message}）` : ''}`)
 }
 
-const profile = fs.mkdtempSync('/tmp/noteflow-m6-edge-')
+const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'noteflow-m6-edge-'))
 const browser = spawn(
   BROWSER,
   [
@@ -383,6 +388,35 @@ try {
 
   await click('[data-test="mode-practice"]')
   await click('[data-test="transport-toggle"]')
+  const dialog = await waitFor(
+    () => evaluate('Boolean(document.querySelector(\'[data-test="input-dialog"]\'))'),
+    10_000,
+    'input dialog'
+  )
+  await waitFor(
+    () => evaluate('Boolean(document.querySelector(\'[data-test="input-microphone"]\'))'),
+    10_000,
+    'microphone option'
+  )
+  const inputOptions = await evaluate(`({
+    microphone: Boolean(document.querySelector('[data-test="input-microphone"]')),
+    midi: Boolean(document.querySelector('[data-test="input-midi"]'))
+  })`)
+  check(
+    '开始练习前先选择输入方式',
+    dialog === true && inputOptions.microphone === true && inputOptions.midi === true,
+    `对话框 ${dialog} / 麦克风 ${inputOptions.microphone} / MIDI ${inputOptions.midi}`
+  )
+  const inputDialogText = await text('[data-test="input-dialog"]')
+  check(
+    '输入方式对话框不再显示底部说明',
+    inputDialogText.includes('设备麦克风')
+    && inputDialogText.includes('MIDI 键盘')
+    && !inputDialogText.includes('选定后')
+    && !inputDialogText.includes('不会重复询问'),
+    inputDialogText.replace(/\s+/g, ' ').slice(0, 80)
+  )
+  await click('[data-test="input-microphone"]')
   const practiceStartedAt = Date.now()
   const panel = await waitFor(async () => {
     const error = await text('[data-test="practice-error"]')
@@ -390,13 +424,13 @@ try {
     const progress = await text('[data-test="practice-progress"]')
     return progress.includes('/ 4') ? progress : ''
   }, 20_000, 'practice panel')
-  check('打开跟随面板', panel.includes('跟随练习'), panel)
+  check('打开练习面板', panel.includes('练习 · 第 1 / 4 音'), panel)
 
   const listening = await waitFor(async () => {
     const error = await text('[data-test="practice-error"]')
     if (error.length > 0) throw new Error(error)
     const status = await text('[data-test="practice-status"]')
-    return status.length > 0 && status !== '正在打开麦克风' ? status : ''
+    return status.length > 0 && status !== '正在准备输入' ? status : ''
   }, 20_000, 'microphone listening')
   check('麦克风进入监听状态', listening.length > 0, listening)
 
@@ -429,7 +463,7 @@ try {
   )
   check('左手图标镜像显示', handIcons?.leftMirrored === true)
   const filled = await count('.nf-playing')
-  check('跟随目标不再用填充色高亮', filled === 0, `${filled} 个填充高亮`)
+  check('练习目标不再用填充色高亮', filled === 0, `${filled} 个填充高亮`)
   await screenshot('practice-listening.png')
 
   // 前 6 秒假音频只演奏右手：状态应保持“正在聆听”，游标停在第一个音不推进。
@@ -445,11 +479,11 @@ try {
   }
   check('只演奏右手时停在第一个音', stayedOnFirst && waiting.includes('第 1 / 4'), waiting)
 
+  // 等进度到第二个目标就立刻暂停，避免四个目标在暂停前全部完成并回到初始状态。
   const advanced = await waitFor(async () => {
     const value = await text('[data-test="practice-progress"]')
     const match = value.match(/第 (\d+) \/ 4/)
-    if (match && Number(match[1]) >= 3) return value
-    return value.includes('4 音完成') ? value : ''
+    return match && Number(match[1]) >= 2 ? value : ''
   }, 30_000, 'pitch tracking advanced')
   check('音高推进练习游标', advanced.length > 0, advanced)
   await screenshot('practice-advanced.png')
@@ -468,43 +502,154 @@ try {
   await click('[data-test="transport-toggle"]')
   const resumed = await waitFor(async () => {
     const status = await text('[data-test="practice-status"]')
-    return status.length > 0 && !status.includes('已暂停') && status !== '正在打开麦克风' ? status : ''
+    return status.length > 0 && !status.includes('已暂停') && status !== '正在准备输入' ? status : ''
   }, 10_000, 'practice resumed')
   check('可以恢复练习', resumed.length > 0, resumed)
 
-  await click('[data-test="transport-stop"]')
-  await waitFor(() => evaluate('!document.querySelector(\'[data-test="practice-panel"]\')'), 10_000, 'panel closed')
-  const cleared = await count('[data-test="practice-arrow"]')
-  check('结束练习后关闭面板并清除箭头', cleared === 0, `${cleared} 个箭头`)
+  // 四个目标全部完成后回到初始未开始状态，面板与箭头消失。
+  const completed = await waitFor(async () => {
+    const panel = await evaluate('Boolean(document.querySelector(\'[data-test="practice-panel"]\'))')
+    const arrows = await count('[data-test="practice-arrow"]')
+    return !panel && arrows === 0 ? true : null
+  }, 30_000, 'practice completed')
+  const completionState = await evaluate(`(() => {
+    const toggle = document.querySelector('[data-test="transport-toggle"]')
+    const stop = document.querySelector('[data-test="transport-stop"]')
+    return {
+      toggleLabel: toggle?.getAttribute('aria-label') ?? '',
+      toggleDisabled: toggle?.disabled === true,
+      stopLabel: stop?.getAttribute('aria-label') ?? '',
+      stopDisabled: stop?.disabled === true,
+      hasRestartText: document.body.innerText.includes('重来')
+    }
+  })()`)
+  check(
+    '练习完成后回到初始状态',
+    completed === true
+    && completionState.toggleLabel === '开始'
+    && completionState.toggleDisabled === false
+    && completionState.stopLabel === '停止'
+    && completionState.stopDisabled === true,
+    `toggle=${completionState.toggleLabel}${completionState.toggleDisabled ? '(禁用)' : ''} / stop=${completionState.stopLabel}${completionState.stopDisabled ? '(禁用)' : ''}`
+  )
+  check(
+    '练习完成后不显示重来',
+    completionState.hasRestartText === false && completionState.stopLabel !== '重来',
+    `重来=${completionState.hasRestartText}`
+  )
+  const practiceToast = await waitFor(
+    () => evaluate('document.body.innerText.includes(\'练习完成\')'),
+    5_000,
+    'practice completion toast'
+  )
+  check('练习完成显示提示', practiceToast === true)
 
   // 重新开始后立刻点第三个音：手动定位，不依赖音频进度。
   await click('[data-test="transport-toggle"]')
+  await waitFor(
+    () => evaluate('Boolean(document.querySelector(\'[data-test="input-microphone"]\'))'),
+    10_000,
+    'input dialog reopened'
+  )
+  await click('[data-test="input-microphone"]')
   await waitFor(() => evaluate('Boolean(document.querySelector(\'[data-test="practice-panel"]\'))'), 20_000, 'practice reopened')
   await waitFor(async () => {
     const status = await text('[data-test="practice-status"]')
-    return status.length > 0 && status !== '正在打开麦克风' ? status : ''
+    return status.length > 0 && status !== '正在准备输入' ? status : ''
   }, 20_000, 'microphone reopened')
 
   await evaluate(`document.getElementById('nf-2')?.dispatchEvent(new MouseEvent('click', { bubbles: true }))`)
   const sought = await waitFor(async () => {
     const value = await text('[data-test="practice-progress"]')
-    return value.includes('第 3 / 4') || value.includes('4 音完成') ? value : ''
+    return value.includes('第 3 / 4') ? value : ''
   }, 10_000, 'seek to third note')
   const current = await text('[data-test="practice-current"]')
   check(
     '点击音符重新定位练习位置',
-    sought.length > 0 && (current === 'E4 · E5' || current === '完成'),
+    sought.length > 0 && current === 'E4 · E5',
     `${sought} · ${current}`
   )
   await screenshot('practice-seek.png')
 
   await click('[data-test="transport-stop"]')
   const panelGone = await waitFor(
-    () => evaluate('!document.querySelector(\'[data-test="practice-panel"]\')'),
+    () => evaluate('!document.querySelector(\'[data-test="practice-panel"]\') && document.querySelectorAll(\'[data-test="practice-arrow"]\').length === 0'),
     10_000,
     'panel closed again'
   )
   check('可以再次结束练习', panelGone === true)
+
+  // ---- 播放完成：四个目标的短谱在默认 BPM 下很快结束并回到初始状态 ----
+  await click('[data-test="mode-playback"]')
+  await waitFor(
+    () => evaluate('document.querySelector(\'[data-test="mode-playback"]\')?.getAttribute(\'aria-selected\') === \'true\''),
+    5_000,
+    'playback mode'
+  )
+  await click('[data-test="transport-toggle"]')
+  const playbackRunning = await waitFor(async () => {
+    const phase = await evaluate('document.querySelector(\'[data-test="playback-panel"]\')?.getAttribute(\'data-phase\') ?? \'\'')
+    const progress = await text('[data-test="playback-progress"]')
+    return phase === 'playing' && progress.includes('第 1 / 4') ? { phase, progress } : null
+  }, 10_000, 'playback started')
+  check(
+    '播放模式开始播放',
+    playbackRunning.phase === 'playing' && playbackRunning.progress.includes('第 1 / 4'),
+    `${playbackRunning.phase} · ${playbackRunning.progress}`
+  )
+  const playbackCompleted = await waitFor(
+    () => evaluate('!document.querySelector(\'[data-test="playback-panel"]\')'),
+    30_000,
+    'playback completed'
+  )
+  const playbackIdle = await evaluate(`(() => {
+    const toggle = document.querySelector('[data-test="transport-toggle"]')
+    const stop = document.querySelector('[data-test="transport-stop"]')
+    return {
+      toggleLabel: toggle?.getAttribute('aria-label') ?? '',
+      toggleDisabled: toggle?.disabled === true,
+      stopLabel: stop?.getAttribute('aria-label') ?? '',
+      stopDisabled: stop?.disabled === true,
+      hasRestartText: document.body.innerText.includes('重来')
+    }
+  })()`)
+  check(
+    '播放完成后回到初始状态',
+    playbackCompleted === true
+    && playbackIdle.toggleLabel === '开始'
+    && playbackIdle.toggleDisabled === false
+    && playbackIdle.stopLabel === '停止'
+    && playbackIdle.stopDisabled === true,
+    `toggle=${playbackIdle.toggleLabel}${playbackIdle.toggleDisabled ? '(禁用)' : ''} / stop=${playbackIdle.stopLabel}${playbackIdle.stopDisabled ? '(禁用)' : ''}`
+  )
+  check(
+    '播放完成后不显示重来',
+    playbackIdle.hasRestartText === false && playbackIdle.stopLabel !== '重来',
+    `重来=${playbackIdle.hasRestartText}`
+  )
+  const playbackToast = await waitFor(
+    () => evaluate('document.body.innerText.includes(\'播放完成\')'),
+    5_000,
+    'playback completion toast'
+  )
+  check('播放完成显示提示', playbackToast === true)
+  await click('[data-test="transport-toggle"]')
+  const replayStart = await waitFor(async () => {
+    const phase = await evaluate('document.querySelector(\'[data-test="playback-panel"]\')?.getAttribute(\'data-phase\') ?? \'\'')
+    const progress = await text('[data-test="playback-progress"]')
+    return phase === 'playing' && progress.includes('第 1 / 4') ? { phase, progress } : null
+  }, 10_000, 'playback replay start')
+  check(
+    '播放完成后可以重新开始',
+    replayStart.phase === 'playing' && replayStart.progress.includes('第 1 / 4'),
+    `${replayStart.phase} · ${replayStart.progress}`
+  )
+  await click('[data-test="transport-stop"]')
+  await waitFor(
+    () => evaluate('!document.querySelector(\'[data-test="playback-panel"]\')'),
+    10_000,
+    'playback stopped'
+  )
 
   // ---- 单谱表：没有双手就不显示声部筛选 ----
   await open('/import/musicxml')

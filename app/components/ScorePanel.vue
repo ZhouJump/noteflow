@@ -29,7 +29,7 @@ const progressLabel = computed(() => {
 const statusLabel = computed(() => {
   const snapshot = props.snapshot
   if (snapshot === null) return ''
-  if (snapshot.phase === 'error') return '麦克风不可用'
+  if (snapshot.phase === 'error') return '输入不可用'
   if (snapshot.phase === 'waiting') return '演奏当前音开始计时'
   if (snapshot.phase === 'paused') return '已暂停'
   if (snapshot.phase === 'finished') return '这份曲谱评分完成'
