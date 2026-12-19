@@ -7,7 +7,7 @@ import { renderPdfPages } from '~/lib/pdf/render'
  * 只接受 `.pdf`。页数超过上限时只渲染前 30 页，并在页面上说明；
  * 渲染失败（加密、损坏）保留原文件不动，只给一条错误提示。
  */
-usePageSeo('导入 PDF · NoteFlow', '选择多页 PDF 乐谱，导入后识别成可演奏的曲谱。')
+usePageSeo('导入 PDF', 'PDF 导入页面用于将多页 PDF 乐谱识别为可演奏的曲谱。')
 
 const pdfInput = ref<HTMLInputElement | null>(null)
 const stager = ref<{

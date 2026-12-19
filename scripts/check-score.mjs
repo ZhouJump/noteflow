@@ -14,7 +14,7 @@
  *   - 每一页都有自己的 RecognitionRecord，第一页 MusicXML 与界面展示逐字节一致；
  *   - 曲谱页两页纵向排开，没有翻页按钮与页码，切页后音符编号是全局的；
  *   - 点页面图上的音符能显示音高、时值，SVG 选中圈落在符头上；
- *   - 节拍器、声部、跟随与批注控件分居乐谱两侧；
+ *   - 节拍器、声部、练习与批注控件分居乐谱两侧；
  *   - BPM 与批注写入 IndexedDB，刷新后恢复；
  *   - 谱架出现刚保存的曲谱；
  *   - MusicXML 导入走同一个曲谱页，没有页面图与纵向页容器；
@@ -443,9 +443,10 @@ function readScore(scoreId) {
       request.onsuccess = () => resolve(request.result)
       request.onerror = () => reject(request.error)
     })
-    const [scores, pages, recognitions, annotations] = await Promise.all([
+    const [scores, pages, assets, recognitions, annotations] = await Promise.all([
       readAll('scores'),
       readAll('pages'),
+      readAll('assets'),
       readAll('recognitions'),
       readAll('annotations')
     ])
@@ -455,7 +456,12 @@ function readScore(scoreId) {
     const scorePages = pages
       .filter(entry => entry.scoreId === id)
       .sort((left, right) => left.pageIndex - right.pageIndex)
-      .map(entry => ({ id: entry.id, pageIndex: entry.pageIndex }))
+      .map(entry => ({
+        id: entry.id,
+        pageIndex: entry.pageIndex,
+        originalAssetId: entry.originalAssetId ?? null,
+        processedAssetId: entry.processedAssetId ?? null
+      }))
     const records = recognitions
       .filter(entry => entry.scoreId === id)
       .map((entry) => {
@@ -510,6 +516,7 @@ function readScore(scoreId) {
           }
         : null,
       pages: scorePages,
+      assets: assets.map(entry => ({ id: entry.id, width: entry.width, height: entry.height })),
       recognitions: records,
       annotations: annotations
         .filter(entry => entry.scoreId === id)
@@ -704,7 +711,7 @@ try {
     const value = await evaluate('document.title')
     return value.includes(title) ? value : ''
   }, 10_000, 'score seo title')
-  check('曲谱页标题带曲名', scoreSeoTitle === `${title} · NoteFlow`, scoreSeoTitle)
+  check('曲谱页标题带曲名', scoreSeoTitle === `${title} · NoteFlow · 乐谱识别与演奏辅助`, scoreSeoTitle)
 
   // ---- 曲谱页：两页纵向排开，控件在两侧 ----
   const image1 = await waitFor(() => pageImageSize(0), 60_000, 'page 1 image')
@@ -764,16 +771,28 @@ try {
     if (!header || !tab) return null
     const h = header.getBoundingClientRect()
     const t = tab.getBoundingClientRect()
+    const buttons = [...tab.querySelectorAll('button')]
     return {
       inHeader: header.contains(tab),
       offset: Math.abs((t.left + t.right) / 2 - (h.left + h.right) / 2),
-      width: t.width
+      width: t.width,
+      count: buttons.length,
+      tests: buttons.map(button => button.dataset.test ?? ''),
+      labels: buttons.map(button => button.textContent.trim())
     }
   })()`)
   check(
-    '跟随/评分切换居中放在顶栏且保持紧凑',
-    tabBox !== null && tabBox.inHeader && tabBox.offset <= 1 && tabBox.width <= 120,
-    tabBox === null ? '找不到模式切换' : `偏移 ${tabBox.offset.toFixed(1)}px，宽 ${Math.round(tabBox.width)}px`
+    '播放/练习/评分切换居中放在顶栏且保持紧凑',
+    tabBox !== null
+    && tabBox.inHeader
+    && tabBox.offset <= 1
+    && tabBox.width <= 200
+    && tabBox.count === 3
+    && tabBox.tests.join(',') === 'mode-playback,mode-practice,mode-score'
+    && tabBox.labels.join(',') === '播放,练习,评分',
+    tabBox === null
+      ? '找不到模式切换'
+      : `偏移 ${tabBox.offset.toFixed(1)}px，宽 ${Math.round(tabBox.width)}px，${tabBox.tests.join('/')} = ${tabBox.labels.join('/')}`
   )
   check('节拍器默认 80 BPM', (await text('[data-test="bpm-value"]')) === '80')
   const bpmTrigger = await evaluate(`(() => {
@@ -783,6 +802,146 @@ try {
   })()`)
   check('BPM 数字与文案在同一个触发按钮里', bpmTrigger === '80BPM', bpmTrigger)
   await screenshot('page-1.png')
+
+  // ---- 视图切换：图片曲谱可在原图、简谱与五线谱之间切换 ----
+  // UIcon renders a CSS-mode `.iconify` span carrying the icon class
+  // (`i-lucide:image`, `i-lucide:list-music`, `i-lucide:music`), so inspect its
+  // rendered class token together with the visible label.
+  const switchState = () => evaluate(`(() => {
+    const button = document.querySelector('[data-test="view-switch"]')
+    const icon = button?.querySelector('.iconify')
+    return {
+      icon: (icon?.getAttribute('class') ?? '').split(/\\s+/).find(token => token.startsWith('i-lucide:')) ?? '',
+      label: button?.textContent?.trim() ?? ''
+    }
+  })()`)
+  const waitSwitchState = (icon, label, target) => waitFor(async () => {
+    const state = await switchState()
+    return state.icon === icon && state.label === label ? state : null
+  }, 10_000, target)
+  const initialSwitch = await waitSwitchState('i-lucide:image', '原图', 'image view switch icon')
+  check(
+    '原图视图切换按钮图标正确',
+    initialSwitch.icon === 'i-lucide:image' && initialSwitch.label === '原图',
+    `${initialSwitch.icon} / ${initialSwitch.label}`
+  )
+
+  await click('[data-test="view-switch"]')
+  const viewOptions = await waitFor(async () => {
+    const options = await evaluate(`({
+      jianpu: Boolean(document.querySelector('[data-test="view-option-jianpu"]')),
+      staff: Boolean(document.querySelector('[data-test="view-option-staff"]')),
+      image: Boolean(document.querySelector('[data-test="view-option-image"]'))
+    })`)
+    return options.jianpu && options.staff && options.image ? options : null
+  }, 10_000, 'view options')
+  check(
+    '视图切换列出简谱、五线谱与原图',
+    viewOptions.jianpu === true && viewOptions.staff === true && viewOptions.image === true,
+    '简谱 / 五线谱 / 原图'
+  )
+  await click('[data-test="view-option-jianpu"]')
+  const jianpuView = await waitFor(async () => {
+    const jianpu = await count('[data-test="jianpu-score"]')
+    const images = await count('[data-test="page-image"]')
+    return jianpu === 2 && images === 0 ? { jianpu, images } : null
+  }, 20_000, 'jianpu view')
+  check('可以切换到简谱视图', jianpuView.jianpu === 2 && jianpuView.images === 0, `${jianpuView.jianpu} 页简谱`)
+  const jianpuSwitch = await waitSwitchState('i-lucide:list-music', '简谱', 'jianpu view switch icon')
+  check(
+    '简谱视图切换按钮图标随视图变化',
+    jianpuSwitch.icon === 'i-lucide:list-music' && jianpuSwitch.label === '简谱',
+    `${jianpuSwitch.icon} / ${jianpuSwitch.label}`
+  )
+
+  await click('[data-test="view-switch"]')
+  await waitFor(
+    () => evaluate('Boolean(document.querySelector(\'[data-test="view-option-staff"]\'))'),
+    10_000,
+    'staff option'
+  )
+  await click('[data-test="view-option-staff"]')
+  const staffView = await waitFor(async () => {
+    const surfaces = await count('[data-test="score-surface"]')
+    const images = await count('[data-test="page-image"]')
+    return surfaces >= 1 && images === 0 ? { surfaces, images } : null
+  }, 20_000, 'staff view')
+  check('可以切换到五线谱视图', staffView.surfaces >= 1 && staffView.images === 0, `${staffView.surfaces} 个五线谱`)
+  const staffSwitch = await waitSwitchState('i-lucide:music', '五线谱', 'staff view switch icon')
+  check(
+    '五线谱视图切换按钮图标随视图变化',
+    staffSwitch.icon === 'i-lucide:music' && staffSwitch.label === '五线谱',
+    `${staffSwitch.icon} / ${staffSwitch.label}`
+  )
+
+  await click('[data-test="view-switch"]')
+  await waitFor(
+    () => evaluate('Boolean(document.querySelector(\'[data-test="view-option-image"]\'))'),
+    10_000,
+    'image option'
+  )
+  await click('[data-test="view-option-image"]')
+  const imageView = await waitFor(async () => {
+    const images = await count('[data-test="page-image"]')
+    const jianpu = await count('[data-test="jianpu-score"]')
+    return images === 2 && jianpu === 0 ? { images, jianpu } : null
+  }, 20_000, 'image view')
+  check('可以切换回原图视图', imageView.images === 2 && imageView.jianpu === 0, `${imageView.images} 页原图`)
+  const imageSwitch = await waitSwitchState('i-lucide:image', '原图', 'image view switch icon again')
+  check(
+    '原图视图切换按钮图标随视图恢复',
+    imageSwitch.icon === 'i-lucide:image' && imageSwitch.label === '原图',
+    `${imageSwitch.icon} / ${imageSwitch.label}`
+  )
+
+  // ---- 播放模式：合成音频、底部状态条与停止 ----
+  const beatState = () => evaluate(`(() => {
+    const toggle = document.querySelector('[data-test="metronome-toggle"]')
+    const dots = [...document.querySelectorAll('[data-test="beat-dot"]')]
+    return {
+      pressed: toggle?.getAttribute('aria-pressed') === 'true',
+      active: dots.findIndex(dot => (dot.getAttribute('class') ?? '').includes('bg-amber-600')),
+      dots: dots.length
+    }
+  })()`)
+  await click('[data-test="mode-playback"]')
+  await click('[data-test="transport-toggle"]')
+  await waitFor(
+    () => evaluate('Boolean(document.querySelector(\'[data-test="playback-panel"]\'))'),
+    20_000,
+    'playback panel'
+  )
+  const playbackInput = await count('[data-test="input-dialog"]')
+  check('播放模式不询问输入方式', playbackInput === 0, `${playbackInput} 个输入对话框`)
+  const playbackStatus = await waitFor(async () => {
+    const value = await text('[data-test="playback-status"]')
+    return value === '正在播放' ? value : ''
+  }, 20_000, 'playback status')
+  const playbackCurrent = await text('[data-test="playback-current"]')
+  check(
+    '播放模式开始播放并显示状态条',
+    playbackStatus === '正在播放' && playbackCurrent.length > 0 && playbackCurrent !== '—',
+    `${playbackStatus} · ${playbackCurrent}`
+  )
+  const playbackMetronomeOff = await beatState()
+  check(
+    '节拍器关闭时开始播放保持关闭',
+    playbackMetronomeOff.pressed === false && playbackMetronomeOff.active === -1,
+    `aria-pressed=${playbackMetronomeOff.pressed} / 活跃拍点=${playbackMetronomeOff.active}`
+  )
+  await click('[data-test="transport-stop"]')
+  await waitFor(
+    () => evaluate('!document.querySelector(\'[data-test="playback-panel"]\')'),
+    10_000,
+    'playback stopped'
+  )
+  check('可以停止播放', true)
+  await click('[data-test="mode-practice"]')
+  const leftPlayback = await waitFor(async () => {
+    const selected = await evaluate('document.querySelector(\'[data-test="mode-practice"]\')?.getAttribute(\'aria-selected\') === \'true\'')
+    return selected ? true : null
+  }, 5_000, 'leave playback mode')
+  check('停止后离开播放模式', leftPlayback === true)
 
   let stored = await waitFor(async () => {
     const record = await readScore(scoreId)
@@ -821,11 +980,23 @@ try {
   // ---- 第二页：直接往下点，选中编号接在第一页之后 ----
   const secondRecord = stored.recognitions.find(entry => entry.pageId === stored.pages[1].id)
   const secondPage = secondRecord?.page ?? null
+  const secondPageEntry = stored.pages[1] ?? null
+  const secondAssetId = secondPageEntry === null
+    ? null
+    : secondPageEntry.originalAssetId ?? secondPageEntry.processedAssetId
+  const secondAsset = secondAssetId === null
+    ? null
+    : stored.assets.find(asset => asset.id === secondAssetId && asset.width > 0 && asset.height > 0) ?? null
+  const expectedSecond = secondAsset ?? secondPage
   const image2 = await waitFor(() => pageImageSize(1), 60_000, 'page 2 image')
   check(
-    '第二页有自己的页面图',
-    secondPage !== null && image2.width === secondPage.width && image2.height === secondPage.height,
-    `${image2.width}×${image2.height}`
+    '第二页显示自己的原图',
+    expectedSecond !== null
+    && image2.width === expectedSecond.width
+    && image2.height === expectedSecond.height,
+    expectedSecond === null
+      ? `${image2.width}×${image2.height}`
+      : `${image2.width}×${image2.height}（期望 ${expectedSecond.width}×${expectedSecond.height}）`
   )
 
   const secondSnapped = secondRecord?.snapped ?? []
@@ -1032,20 +1203,186 @@ try {
   }, 10_000, 'annotations removed')
   check('清空后删除本地记录', removedRecord === true)
 
-  // ---- 自动滚动：跟随目标跨页时滚到第二页 ----
+  // ---- Playback + metronome sync: start/pause/resume and manual toggle ----
+  await click('[data-test="mode-playback"]')
+  await waitFor(
+    () => evaluate('document.querySelector(\'[data-test="mode-playback"]\')?.getAttribute(\'aria-selected\') === \'true\''),
+    5_000,
+    'playback mode for sync'
+  )
+  await click('[data-test="metronome-toggle"]')
+  const metronomeReady = await waitFor(
+    () => evaluate('document.querySelector(\'[data-test="metronome-toggle"]\')?.getAttribute(\'aria-pressed\') === \'true\''),
+    5_000,
+    'metronome on for playback'
+  )
+  check('播放前可以打开节拍器', metronomeReady === true)
+
+  const syncStart = await evaluate(`(async () => {
+    const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
+    const activeIndex = () => [...document.querySelectorAll('[data-test="beat-dot"]')]
+      .findIndex(dot => (dot.getAttribute('class') ?? '').includes('bg-amber-600'))
+    let mid = activeIndex()
+    const deadline = performance.now() + 5000
+    while (performance.now() < deadline) {
+      mid = activeIndex()
+      if (mid === 1) break
+      await sleep(20)
+    }
+    document.querySelector('[data-test="transport-toggle"]')?.click()
+    const startDeadline = performance.now() + 3000
+    while (performance.now() < startDeadline) {
+      if (document.querySelector('[data-test="playback-panel"]')?.getAttribute('data-phase') === 'playing') break
+      await sleep(10)
+    }
+    await sleep(140)
+    const toggle = document.querySelector('[data-test="metronome-toggle"]')
+    return {
+      mid,
+      active: activeIndex(),
+      pressed: toggle?.getAttribute('aria-pressed') === 'true',
+      phase: document.querySelector('[data-test="playback-panel"]')?.getAttribute('data-phase') ?? null
+    }
+  })()`)
+  check(
+    '节拍器开启时开始播放从第一拍重新对齐',
+    syncStart.mid === 1
+    && syncStart.phase === 'playing'
+    && syncStart.pressed === true
+    && syncStart.active === 0,
+    `起始拍点 ${syncStart.mid + 1} → ${syncStart.active + 1} / 状态 ${syncStart.phase}`
+  )
+
+  const syncPause = await evaluate(`(async () => {
+    const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
+    const activeIndex = () => [...document.querySelectorAll('[data-test="beat-dot"]')]
+      .findIndex(dot => (dot.getAttribute('class') ?? '').includes('bg-amber-600'))
+    const deadline = performance.now() + 5000
+    while (performance.now() < deadline) {
+      if (activeIndex() > 0) break
+      await sleep(20)
+    }
+    document.querySelector('[data-test="transport-toggle"]')?.click()
+    await sleep(160)
+    const toggle = document.querySelector('[data-test="metronome-toggle"]')
+    return {
+      active: activeIndex(),
+      pressed: toggle?.getAttribute('aria-pressed') === 'true',
+      phase: document.querySelector('[data-test="playback-panel"]')?.getAttribute('data-phase') ?? null
+    }
+  })()`)
+  check(
+    '暂停播放时节拍器随之停止',
+    syncPause.phase === 'paused' && syncPause.pressed === false && syncPause.active === -1,
+    `状态 ${syncPause.phase} / aria-pressed=${syncPause.pressed} / 活跃拍点=${syncPause.active}`
+  )
+
+  const syncResume = await evaluate(`(async () => {
+    const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
+    document.querySelector('[data-test="transport-toggle"]')?.click()
+    const deadline = performance.now() + 3000
+    while (performance.now() < deadline) {
+      if (document.querySelector('[data-test="playback-panel"]')?.getAttribute('data-phase') === 'playing') break
+      await sleep(10)
+    }
+    await sleep(140)
+    const dots = [...document.querySelectorAll('[data-test="beat-dot"]')]
+    const toggle = document.querySelector('[data-test="metronome-toggle"]')
+    return {
+      active: dots.findIndex(dot => (dot.getAttribute('class') ?? '').includes('bg-amber-600')),
+      pressed: toggle?.getAttribute('aria-pressed') === 'true',
+      phase: document.querySelector('[data-test="playback-panel"]')?.getAttribute('data-phase') ?? null
+    }
+  })()`)
+  check(
+    '继续播放时重新启动节拍器并回到第一拍',
+    syncResume.phase === 'playing' && syncResume.pressed === true && syncResume.active === 0,
+    `状态 ${syncResume.phase} / aria-pressed=${syncResume.pressed} / 起始拍点 ${syncResume.active + 1}`
+  )
+
+  await click('[data-test="metronome-toggle"]')
+  const manualOff = await waitFor(async () => {
+    const state = await beatState()
+    return state.pressed === false && state.active === -1 ? state : null
+  }, 5_000, 'metronome off while playing')
+  await sleep(700)
+  const manualOffStable = await beatState()
+  check(
+    '播放中可以手动关闭节拍器并停掉拍点',
+    manualOff.pressed === false && manualOff.active === -1
+    && manualOffStable.pressed === false && manualOffStable.active === -1,
+    `aria-pressed=${manualOffStable.pressed} / 活跃拍点=${manualOffStable.active}`
+  )
+  await click('[data-test="metronome-toggle"]')
+  const manualOn = await waitFor(async () => {
+    const state = await beatState()
+    return state.pressed && state.active === 0 ? state : null
+  }, 5_000, 'metronome on while playing')
+  check(
+    '播放中可以手动打开节拍器并从第一拍开始',
+    manualOn.pressed === true && manualOn.active === 0,
+    `活跃拍点=${manualOn.active + 1}`
+  )
+
+  // Pause remembers the metronome; stopping playback clears that remembered state.
+  await evaluate(`(async () => {
+    const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
+    const activeIndex = () => [...document.querySelectorAll('[data-test="beat-dot"]')]
+      .findIndex(dot => (dot.getAttribute('class') ?? '').includes('bg-amber-600'))
+    const deadline = performance.now() + 5000
+    while (performance.now() < deadline) {
+      if (activeIndex() > 0) break
+      await sleep(20)
+    }
+    document.querySelector('[data-test="transport-toggle"]')?.click()
+    await sleep(120)
+  })()`)
+  await click('[data-test="transport-stop"]')
+  await waitFor(
+    () => evaluate('!document.querySelector(\'[data-test="playback-panel"]\')'),
+    10_000,
+    'playback stopped while paused'
+  )
+  await click('[data-test="transport-toggle"]')
+  const afterStopPhase = await waitFor(async () => {
+    const phase = await evaluate(
+      'document.querySelector(\'[data-test="playback-panel"]\')?.getAttribute(\'data-phase\') ?? null'
+    )
+    return phase === 'playing' ? phase : null
+  }, 10_000, 'playback restarted after stop')
+  const rememberedCleared = await beatState()
+  check(
+    '停止播放清除暂停时的节拍器记忆',
+    afterStopPhase === 'playing' && rememberedCleared.pressed === false && rememberedCleared.active === -1,
+    `aria-pressed=${rememberedCleared.pressed} / 活跃拍点=${rememberedCleared.active}`
+  )
+  await click('[data-test="transport-stop"]')
+  await waitFor(
+    () => evaluate('!document.querySelector(\'[data-test="playback-panel"]\')'),
+    10_000,
+    'playback cleanup stop'
+  )
+
+  // ---- 自动滚动：练习目标跨页时滚到第二页 ----
   if (secondPoint === null) throw new Error('第二页没有可点击的定位点')
   await send('Emulation.setDeviceMetricsOverride', {
     width: 390, height: 480, deviceScaleFactor: 1, mobile: true
   })
   await click('[data-test="mode-practice"]')
   await click('[data-test="transport-toggle"]')
+  await waitFor(
+    () => evaluate('Boolean(document.querySelector(\'[data-test="input-microphone"]\'))'),
+    10_000,
+    'practice input dialog'
+  )
+  await click('[data-test="input-microphone"]')
   const practiceReady = await waitFor(async () => {
     const error = await text('[data-test="practice-error"]')
     if (error.length > 0) throw new Error(error)
     const status = await text('[data-test="practice-status"]')
-    return status.length > 0 && status !== '正在打开麦克风' ? status : ''
+    return status.length > 0 && status !== '正在准备输入' ? status : ''
   }, 30_000, 'practice started')
-  check('图片曲谱可以开始跟随', practiceReady.length > 0, practiceReady)
+  check('图片曲谱可以开始练习', practiceReady.length > 0, practiceReady)
 
   // 第一个目标通常就在视口中央，不一定需要滚动；等平滑滚动落定后记下起点。
   await sleep(700)
@@ -1071,9 +1408,78 @@ try {
   }, 15_000, 'auto scroll to page 2')
   const scrolledY = scrolled.value
   check(
-    '跟随目标跨页时自动滚动',
+    '练习目标跨页时自动滚动',
     scrolledY > firstScroll + 100,
     `${Math.round(firstScroll)} → ${Math.round(scrolledY)}`
+  )
+
+  // ---- Row-based follow: switching to another target on the same system must not scroll ----
+  const settledScroll = await waitFor(async () => {
+    const before = await evaluate('window.scrollY')
+    await sleep(250)
+    const after = await evaluate('window.scrollY')
+    return Math.abs(after - before) < 1 ? { value: after } : null
+  }, 15_000, 'auto scroll settled').then(result => result.value)
+  const page2Row = await evaluate(`(() => {
+    const page = document.querySelectorAll('[data-page-index]')[1]
+    if (!page) return null
+    const anchors = [...page.querySelectorAll('[data-note-anchor][data-note-row]')]
+    const current = anchors.find(el => el.getAttribute('data-note-anchor') === '${secondIndex}')
+    const row = current?.getAttribute('data-note-row') ?? null
+    if (current === undefined || row === null) return { row: null, candidates: [] }
+    const currentX = Number(current.getAttribute('cx'))
+    const candidates = anchors
+      .filter(el => el.getAttribute('data-note-row') === row)
+      .map(el => ({
+        index: Number(el.getAttribute('data-note-anchor')),
+        x: Number(el.getAttribute('cx'))
+      }))
+      .filter(entry => entry.index !== ${secondIndex})
+      .sort((left, right) => Math.abs(right.x - currentX) - Math.abs(left.x - currentX))
+    return { row, candidates }
+  })()`)
+  check(
+    '页面图按系统行分组',
+    page2Row !== null && page2Row.row !== null && page2Row.candidates.length > 0,
+    page2Row?.row ?? '没有行标记'
+  )
+  let sameRowProgress = await text('[data-test="practice-progress"]')
+  let movedSameRow = false
+  for (const candidate of page2Row?.candidates.slice(0, 4) ?? []) {
+    const clickedSame = await evaluate(`(() => {
+      const image = document.querySelectorAll('[data-test="page-image"]')[1]
+      const circle = document.querySelector('[data-page-index="1"] [data-note-anchor="${candidate.index}"]')
+      if (!image || !circle) return false
+      const rect = circle.getBoundingClientRect()
+      image.dispatchEvent(new MouseEvent('click', {
+        bubbles: true,
+        clientX: rect.left + rect.width / 2,
+        clientY: rect.top + rect.height / 2
+      }))
+      return true
+    })()`)
+    if (!clickedSame) continue
+    // Practice mode keeps the bottom note card hidden; the target progress label
+    // is the observable signal that the active target moved to this note.
+    await sleep(600)
+    const progress = await text('[data-test="practice-progress"]')
+    if (progress !== sameRowProgress) {
+      movedSameRow = true
+      sameRowProgress = progress
+      break
+    }
+  }
+  check('同一系统行内可以换到另一个目标', movedSameRow, sameRowProgress)
+  const afterSameRow = await waitFor(async () => {
+    const before = await evaluate('window.scrollY')
+    await sleep(300)
+    const after = await evaluate('window.scrollY')
+    return Math.abs(after - before) < 1 ? { value: after } : null
+  }, 5_000, 'same-row scroll settle').then(result => result.value)
+  check(
+    '同一系统行内换目标不滚动页面',
+    Math.abs(afterSameRow - settledScroll) < 1,
+    `${Math.round(settledScroll)} → ${Math.round(afterSameRow)}`
   )
 
   await click('[data-test="transport-stop"]')
@@ -1090,6 +1496,32 @@ try {
   }, 60_000, 'shelf cards')
   const shelfText = await text('[data-test="shelf-score"]')
   check('谱架展示已保存曲谱', cards >= 1, `${cards} 首；首张：${shelfText.replace(/\s+/g, ' ').slice(0, 60)}`)
+  const homeSeo = await waitFor(async () => {
+    const value = await evaluate(`({
+      title: document.title,
+      description: document.querySelector('meta[name="description"]')?.getAttribute('content') ?? '',
+      ogTitle: document.querySelector('meta[property="og:title"]')?.getAttribute('content') ?? '',
+      ogDescription: document.querySelector('meta[property="og:description"]')?.getAttribute('content') ?? '',
+      twitterTitle: document.querySelector('meta[name="twitter:title"]')?.getAttribute('content') ?? '',
+      twitterDescription: document.querySelector('meta[name="twitter:description"]')?.getAttribute('content') ?? ''
+    })`)
+    return value.description.includes('NoteFlow 是一款在本机运行的乐谱识别与演奏辅助应用。')
+      && value.description.includes('谱架页面用于集中管理本机保存的曲谱与谱集。')
+      ? value
+      : null
+  }, 10_000, 'home seo meta')
+  check(
+    '谱架页 SEO 描述由产品简介与页面用途组成',
+    homeSeo.title === '谱架 · NoteFlow · 乐谱识别与演奏辅助'
+    && homeSeo.description.includes('NoteFlow 是一款在本机运行的乐谱识别与演奏辅助应用。')
+    && homeSeo.description.includes('谱架页面用于集中管理本机保存的曲谱与谱集。')
+    && !homeSeo.description.includes('长按拖拽')
+    && homeSeo.ogTitle === homeSeo.title
+    && homeSeo.ogDescription === homeSeo.description
+    && homeSeo.twitterTitle === homeSeo.title
+    && homeSeo.twitterDescription === homeSeo.description,
+    `${homeSeo.title} / ${homeSeo.description}`
+  )
   const backdrops = await count('[data-test="score-backdrop"]')
   check('多页曲谱在封面下叠第二页', backdrops === 1, `${backdrops} 张叠图`)
   await screenshot('shelf.png')
@@ -1346,7 +1778,7 @@ try {
     const value = await evaluate('document.title')
     return value.includes('练习谱集') ? value : ''
   }, 10_000, 'collection seo title')
-  check('谱集页标题带谱集名', collectionSeoTitle === '练习谱集 · 谱集 · NoteFlow', collectionSeoTitle)
+  check('谱集页标题带谱集名', collectionSeoTitle === '练习谱集 · 谱集 · NoteFlow · 乐谱识别与演奏辅助', collectionSeoTitle)
   await click('[data-test="collection-delete"]')
   await waitFor(
     () => evaluate('Boolean(document.querySelector(\'[data-test="dialog-confirm"]\'))'),

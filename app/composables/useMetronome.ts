@@ -4,12 +4,23 @@
  * 每 25ms 检查一次，把未来 120ms 内的拍点交给振荡器；界面上的拍点指示由
  * `setTimeout` 按同一时间轴更新，只用于显示。BPM 和拍号每拍重新读取，练习中
  * 调整速度或节奏型会从下一拍生效。
+ *
+ * Scheduled click oscillators and display timers are tracked so `stop()` and
+ * `realign()` can cancel them: stopping leaves no stale clicks or beat dots,
+ * and `realign()` restarts the grid at beat 1 aligned with a new playback run.
  */
 
 import { clampBpm } from '~/lib/db/settings'
 
 const LOOKAHEAD_MS = 25
 const SCHEDULE_AHEAD_SECONDS = 0.12
+/** Lead before the first beat; playback uses the same 60ms lead for note 1. */
+const LEAD_SECONDS = 0.06
+
+interface ScheduledClick {
+  oscillator: OscillatorNode
+  gain: GainNode
+}
 
 export function useMetronome(bpm: () => number, beats: () => number) {
   const running = ref(false)
@@ -20,6 +31,42 @@ export function useMetronome(bpm: () => number, beats: () => number) {
   let timer: number | null = null
   let nextNoteTime = 0
   let nextBeat = 0
+  let generation = 0
+  const clicks = new Set<ScheduledClick>()
+  const displayTimers = new Set<number>()
+
+  function cancelClicks(): void {
+    for (const { oscillator, gain } of clicks) {
+      try {
+        oscillator.stop()
+      } catch {
+        // The oscillator may have already ended.
+      }
+      try {
+        oscillator.disconnect()
+      } catch {
+        // Already disconnected by the ended handler.
+      }
+      try {
+        gain.disconnect()
+      } catch {
+        // Already disconnected by the ended handler.
+      }
+    }
+    clicks.clear()
+  }
+
+  function cancelDisplayTimers(): void {
+    for (const id of displayTimers) window.clearTimeout(id)
+    displayTimers.clear()
+  }
+
+  function clearLoop(): void {
+    if (timer !== null) {
+      clearInterval(timer)
+      timer = null
+    }
+  }
 
   function clickAt(time: number, accent: boolean): void {
     const audio = context
@@ -34,6 +81,13 @@ export function useMetronome(bpm: () => number, beats: () => number) {
     gain.gain.exponentialRampToValueAtTime(0.0001, time + 0.07)
     oscillator.connect(gain)
     gain.connect(audio.destination)
+    const click: ScheduledClick = { oscillator, gain }
+    clicks.add(click)
+    oscillator.addEventListener('ended', () => {
+      clicks.delete(click)
+      oscillator.disconnect()
+      gain.disconnect()
+    }, { once: true })
     oscillator.start(time)
     oscillator.stop(time + 0.09)
   }
@@ -47,34 +101,63 @@ export function useMetronome(bpm: () => number, beats: () => number) {
       const index = nextBeat % count
       clickAt(nextNoteTime, index === 0)
       const delay = Math.max(0, (nextNoteTime - audio.currentTime) * 1000)
-      window.setTimeout(() => {
+      const id = window.setTimeout(() => {
+        displayTimers.delete(id)
         if (running.value) beat.value = index
       }, delay)
+      displayTimers.add(id)
       nextNoteTime += 60 / clampBpm(bpm())
       nextBeat = (index + 1) % count
     }
   }
 
-  async function start(): Promise<void> {
-    if (running.value) return
-    const audio = context ?? new AudioContext({ latencyHint: 'interactive' })
-    context = audio
-    await audio.resume()
-    running.value = true
+  function resetGrid(audio: AudioContext, leadSeconds: number): void {
+    clearLoop()
+    cancelDisplayTimers()
+    cancelClicks()
     beat.value = 0
     nextBeat = 0
-    nextNoteTime = audio.currentTime + 0.08
+    nextNoteTime = audio.currentTime + Math.max(0, leadSeconds)
     schedule()
     timer = window.setInterval(schedule, LOOKAHEAD_MS)
   }
 
+  async function start(): Promise<void> {
+    if (running.value) return
+    const token = ++generation
+    const audio = context ?? new AudioContext({ latencyHint: 'interactive' })
+    context = audio
+    // Already-running contexts can start synchronously; this keeps resume
+    // paths aligned with playback's own begin callback.
+    if (audio.state !== 'running') await audio.resume()
+    if (token !== generation) return
+    running.value = true
+    resetGrid(audio, LEAD_SECONDS)
+  }
+
   function stop(): void {
+    generation += 1
     running.value = false
     beat.value = 0
-    if (timer !== null) {
-      clearInterval(timer)
-      timer = null
+    nextBeat = 0
+    clearLoop()
+    cancelDisplayTimers()
+    cancelClicks()
+  }
+
+  /**
+   * Restart the beat grid from beat 1 after `leadSeconds` when running.
+   * Pending clicks and display timers are cancelled first so no stale beat
+   * fires; when stopped this only resets the beat state safely.
+   */
+  function realign(leadSeconds = LEAD_SECONDS): void {
+    const audio = context
+    if (!running.value || audio === null) {
+      beat.value = 0
+      nextBeat = 0
+      return
     }
+    resetGrid(audio, leadSeconds)
   }
 
   function toggle(): void {
@@ -91,5 +174,5 @@ export function useMetronome(bpm: () => number, beats: () => number) {
     })
   }
 
-  return { running, beat, start, stop, toggle }
+  return { running, beat, start, stop, realign, toggle }
 }

@@ -77,9 +77,16 @@ const browser = spawn(
   { stdio: 'ignore' }
 )
 // 临时 profile 有几百 MB：退出时连同浏览器一起清理，避免 /tmp 被历次验收堆满。
+function removeDir(target) {
+  try {
+    fs.rmSync(target, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  } catch {
+    // 浏览器刚被杀时目录里可能还在写入，剩下的临时文件交给系统回收。
+  }
+}
 process.on('exit', () => {
   browser.kill('SIGKILL')
-  fs.rmSync(profile, { recursive: true, force: true })
+  removeDir(profile)
 })
 
 const version = await waitFor(async () => {

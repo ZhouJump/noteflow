@@ -7,7 +7,7 @@ import { readMusicXmlSource, type ParsedMusicXml } from '~/lib/musicxml/document
  *
  * 手机上不放 XML 文本框或技术统计；解析失败时只说清楚原因。
  */
-usePageSeo('导入 MusicXML · NoteFlow', '直接导入 .musicxml 或 .xml 文件，跳过识别，保存后即可演奏与评分。')
+usePageSeo('导入 MusicXML', 'MusicXML 导入页面用于导入 .musicxml 或 .xml 格式的乐谱文件。')
 
 const fileInput = ref<HTMLInputElement | null>(null)
 const fileName = ref('')

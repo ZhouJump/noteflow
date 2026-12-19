@@ -2,7 +2,7 @@
 /**
  * 导入入口：只列真实可用的三条链路（图片、PDF、MusicXML）。
  */
-usePageSeo('导入乐谱 · NoteFlow', '从相册图片、PDF 或 MusicXML 导入曲谱，全程在设备上识别，不会上传。')
+usePageSeo('导入乐谱', '乐谱导入页面用于导入图片、PDF 与 MusicXML 格式的曲谱，识别在本机完成。')
 
 const entries = [
   {

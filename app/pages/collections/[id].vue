@@ -26,17 +26,17 @@ const thumbnails = shallowRef(new Map<string, string>())
 const loading = ref(true)
 const failure = ref<string | null>(null)
 
-// 谱集名要等 IndexedDB 读回后才知道，标题与描述用 getter，加载完成后自动更新。
-const seoTitle = computed(() => {
+// Page name and purpose react to IndexedDB-loaded collection data.
+const seoPage = computed(() => {
   const collection = detail.value?.collection
-  return collection === undefined ? '谱集 · NoteFlow' : `${collection.title} · 谱集 · NoteFlow`
+  return collection === undefined ? '谱集' : `${collection.title} · 谱集`
 })
-const seoDescription = computed(() => {
+const seoPurpose = computed(() => {
   const value = detail.value
-  if (value === null) return '谱架上的谱集：查看曲谱、设置封面与整理演出顺序。'
-  return `「${value.collection.title}」谱集，共 ${value.scores.length} 首曲谱，可以设置封面、重命名与拖拽移出。`
+  if (value === null) return '谱集页面用于展示谱集内的曲谱与封面信息。'
+  return `「${value.collection.title}」谱集页面，展示该谱集收录的 ${value.scores.length} 首曲谱与封面信息。`
 })
-usePageSeo(seoTitle, seoDescription)
+usePageSeo(seoPage, seoPurpose)
 
 const editOpen = ref(false)
 const editTitle = ref('')

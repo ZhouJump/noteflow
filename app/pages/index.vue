@@ -11,7 +11,7 @@ import { installPianoPreset, installViolinPreset } from '~/lib/presets/library'
  * 拖拽期间只更新预览与高亮，松手后才写库；取消或落空不会修改任何记录。
  * 缩略图在这里换成临时 URL，离开页面时统一回收。
  */
-usePageSeo('谱架 · NoteFlow', '谱架：按谱集整理曲谱，长按拖拽分组，打开曲谱即可演奏。')
+usePageSeo('谱架', '谱架页面用于集中管理本机保存的曲谱与谱集。')
 
 const toast = useToast()
 

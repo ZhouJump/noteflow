@@ -25,7 +25,7 @@ useHead({
 })
 
 const title = 'NoteFlow · 乐谱识别与演奏辅助'
-const description = '拍摄或导入纸质乐谱，识别成可演奏的曲谱，跟着练习并给演奏打分。'
+const description = 'NoteFlow 是一款在本机运行的乐谱识别与演奏辅助应用，涵盖乐谱识别、播放、练习与评分。'
 
 useSeoMeta({
   title,
@@ -36,7 +36,7 @@ useSeoMeta({
   ogTitle: title,
   ogDescription: description,
   ogImage: '/og.png',
-  ogImageAlt: 'NoteFlow 应用图标',
+  ogImageAlt: 'NoteFlow 乐谱识别与演奏辅助应用图标',
   ogImageType: 'image/png',
   ogImageWidth: 1200,
   ogImageHeight: 630,
