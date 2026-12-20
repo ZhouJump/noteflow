@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type { PlaybackSoundSource } from '~/lib/audio/instrument'
 import type { InputMode } from '~/lib/audio/midi'
 import { buildPracticeTargets } from '~/lib/audio/practice'
 import { availableHands, combineScoreNotes, type HandMode } from '~/lib/audio/score'
@@ -79,10 +80,17 @@ const persistError = ref<string | null>(null)
 const mode = ref<'playback' | 'practice' | 'score'>('practice')
 /** 当前乐谱视图：加载完成后按有没有图片页取默认值（原图或五线谱）。 */
 const view = ref<ScoreView>('image')
-/** 输入方式对话框：练习/评分从空闲或出错开始前先选麦克风还是 MIDI。 */
+const {
+  inputMode: preferredInput,
+  soundSource: preferredSound,
+  setInputMode: setPreferredInput,
+  setSoundSource: setPreferredSound
+} = useUserPreferences()
+/** Input/sound choice dialogs: start flow and preference-editing menu share markup. */
 const inputOpen = ref(false)
-const lastPracticeInput = ref<InputMode>('microphone')
-const lastScoringInput = ref<InputMode>('microphone')
+const inputPreferenceMode = ref(false)
+const soundOpen = ref(false)
+const soundPreferenceMode = ref(false)
 
 const renameOpen = ref(false)
 const metaTitle = ref('')
@@ -437,6 +445,31 @@ const practiceTargets = computed<{ index: number, hand: number }[]>(() => {
   return target.hands.map(hand => ({ index: hand.lead, hand: hand.hand }))
 })
 
+/** Anchors for the floating practice hint: current target hands mapped back to pages. */
+const practiceHintAnchors = computed<{ pageIndex: number, index: number }[]>(() => {
+  const snapshot = practiceSnapshot.value
+  const target = snapshot?.current
+  if (mode.value !== 'practice' || snapshot?.phase !== 'listening' || target === null || target === undefined) {
+    return []
+  }
+  const refs: { pageIndex: number, index: number }[] = []
+  for (const hand of target.hands) {
+    const ref = noteRefs.value[hand.lead]
+    if (ref === undefined) continue
+    if (refs.some(entry => entry.pageIndex === ref.pageIndex && entry.index === ref.index)) continue
+    refs.push({ pageIndex: ref.pageIndex, index: ref.index })
+  }
+  return refs
+})
+
+const practiceHintKeyFifths = computed(() => {
+  const anchor = practiceHintAnchors.value[0]
+  if (anchor !== undefined && hasPages.value) {
+    return pageViews.value[anchor.pageIndex]?.keyFifths ?? 0
+  }
+  return structuredParsed.value?.keyFifths ?? 0
+})
+
 const metronome = useMetronome(
   () => settings.value.bpm,
   () => settings.value.beats
@@ -470,6 +503,7 @@ const playback = usePlayback(
   {
     handMode: () => effectiveHandMode.value,
     bpm: () => settings.value.bpm,
+    soundSource: () => preferredSound.value ?? 'piano',
     onBegin: () => {
       // Every actual playback begin (start, resume, restart, seek) realigns a
       // running metronome once to beat 1; an off metronome stays off.
@@ -609,7 +643,7 @@ function selectHand(hand: number): void {
   if (nextMode === settings.value.handMode) return
   patchSettings({ handMode: nextMode })
   // 练习、评分或播放中换声部要按新的目标重建跟踪器 / 播放时间线。
-  if (practiceOn.value) void practice.restart(lastPracticeInput.value)
+  if (practiceOn.value) void practice.restart(preferredInput.value ?? 'microphone')
   if (scoringOn.value) void restartScoring()
   if (playbackOn.value) {
     playbackMetronomeWasRunning = false
@@ -631,7 +665,8 @@ function selectMode(next: 'playback' | 'practice' | 'score'): void {
   if (playbackOn.value) playback.stop()
   metronomeWasRunning = false
   playbackMetronomeWasRunning = false
-  inputOpen.value = false
+  closeInputDialog()
+  closeSoundDialog()
   mode.value = next
   resetRowFollow()
 }
@@ -642,16 +677,33 @@ function switchView(next: ScoreView): void {
   view.value = next
 }
 
-/** 空闲或出错后开始练习/评分前先选输入方式；暂停继续不会走到这里。 */
-function openInput(): void {
+function openInputDialog(preference = false): void {
+  inputPreferenceMode.value = preference
   inputOpen.value = true
 }
 
-/** 输入方式对话框的选择：按当前模式开始练习或评分。 */
-function confirmInput(input: InputMode): void {
+function closeInputDialog(): void {
   inputOpen.value = false
+  inputPreferenceMode.value = false
+}
+
+function openSoundDialog(preference = false): void {
+  soundPreferenceMode.value = preference
+  soundOpen.value = true
+}
+
+function closeSoundDialog(): void {
+  soundOpen.value = false
+  soundPreferenceMode.value = false
+}
+
+/** Input dialog choice: saves the preference and starts only in start mode. */
+function confirmInput(input: InputMode): void {
+  const preference = inputPreferenceMode.value
+  closeInputDialog()
+  setPreferredInput(input)
+  if (preference) return
   if (mode.value === 'practice') {
-    lastPracticeInput.value = input
     resetRowFollow()
     void practice.start(input)
     return
@@ -659,7 +711,17 @@ function confirmInput(input: InputMode): void {
   if (mode.value === 'score') void beginScoring(input)
 }
 
-/** 开始练习：暂停时直接继续，空闲或出错时先选输入方式。 */
+/** Sound dialog choice: saves the preference and starts only in start mode. */
+function confirmSound(source: PlaybackSoundSource): void {
+  const preference = soundPreferenceMode.value
+  closeSoundDialog()
+  setPreferredSound(source)
+  if (preference) return
+  playbackMetronomeWasRunning = false
+  void playback.start()
+}
+
+/** 开始练习：暂停时直接继续；有保存的输入方式直接开始，否则先选输入方式。 */
 function startPractice(): void {
   if (scoringOn.value) scoring.stop()
   const phase = practice.phase.value
@@ -670,7 +732,13 @@ function startPractice(): void {
     return
   }
   if (phase === 'listening' || phase === 'starting') return
-  openInput()
+  const stored = preferredInput.value
+  if (stored !== null) {
+    resetRowFollow()
+    void practice.start(stored)
+    return
+  }
+  openInputDialog()
 }
 
 function pausePractice(): void {
@@ -698,14 +766,13 @@ async function beginScoring(input: InputMode): Promise<void> {
     beatType: settings.value.beatType,
     handMode: effectiveHandMode.value
   }
-  lastScoringInput.value = input
   resetRowFollow()
   const started = scoring.start(input)
   followActiveTarget()
   await started
 }
 
-/** 开始评分：暂停时直接继续（回到等待首音），空闲、出错或已有成绩时先选输入方式。 */
+/** 开始评分：暂停时直接继续；有保存的输入方式直接开始，否则先选输入方式。 */
 function startScoring(): void {
   if (practiceOn.value) stopPractice()
   const phase = scoringPhase.value
@@ -714,18 +781,23 @@ function startScoring(): void {
     return
   }
   if (phase === 'waiting' || phase === 'running') return
-  openInput()
+  const stored = preferredInput.value
+  if (stored !== null) {
+    void beginScoring(stored)
+    return
+  }
+  openInputDialog()
 }
 
 function stopScoring(): void {
   scoring.stop()
 }
 
-/** 重来也要重新快照当前 BPM 与声部；直接沿用上次的输入方式，不弹对话框。 */
+/** 重来也要重新快照当前 BPM 与声部；直接沿用保存的输入方式，不弹对话框。 */
 async function restartScoring(): Promise<void> {
   resetRowFollow()
   scoring.reset()
-  await beginScoring(lastScoringInput.value)
+  await beginScoring(preferredInput.value ?? 'microphone')
 }
 
 function pausePlayback(): void {
@@ -746,15 +818,23 @@ function resumePlayback(): void {
   playback.resume()
 }
 
+/** 播放开始：有保存的播放音色直接开始，否则先选播放音色。 */
+function startPlayback(): void {
+  const stored = preferredSound.value
+  if (stored !== null) {
+    playbackMetronomeWasRunning = false
+    void playback.start()
+    return
+  }
+  openSoundDialog()
+}
+
 /** 播放/暂停共用一个按钮：正在听就暂停，否则开始或继续。 */
 function toggleCurrent(): void {
   if (mode.value === 'playback') {
     if (playbackPhase.value === 'playing') pausePlayback()
     else if (playbackPhase.value === 'paused') resumePlayback()
-    else {
-      playbackMetronomeWasRunning = false
-      void playback.start()
-    }
+    else startPlayback()
     return
   }
   if (mode.value === 'practice') {
@@ -816,7 +896,7 @@ watch(scoringPhase, (phase) => {
 function retryScoring(): void {
   activeRun.value = null
   activeRunHistory.value = false
-  void beginScoring(lastScoringInput.value)
+  void beginScoring(preferredInput.value ?? 'microphone')
 }
 
 async function openHistory(): Promise<void> {
@@ -1136,16 +1216,34 @@ async function performRemove(): Promise<void> {
   }
 }
 
-const menuItems = computed(() => [
-  [{ label: '编辑信息', icon: 'i-lucide-pencil', onSelect: openRename }],
-  [{ label: '评分记录', icon: 'i-lucide-history', onSelect: () => void openHistory() }],
-  [{
-    label: pageViews.value.length > 1 ? '导出全部 MusicXML' : '导出 MusicXML',
-    icon: 'i-lucide-download',
-    onSelect: exportMusicXml
-  }],
-  [{ label: '删除曲谱', icon: 'i-lucide-trash-2', onSelect: remove }]
-])
+const menuItems = computed(() => {
+  const inputLabel = preferredInput.value === 'microphone'
+    ? '麦克风'
+    : preferredInput.value === 'midi' ? 'MIDI' : '每次询问'
+  const soundLabel = preferredSound.value === 'piano'
+    ? '钢琴'
+    : preferredSound.value === 'violin' ? '小提琴' : '每次询问'
+  return [
+    [{ label: '编辑信息', icon: 'i-lucide-pencil', onSelect: openRename }],
+    [{
+      label: `输入方式：${inputLabel}`,
+      icon: 'i-lucide-mic',
+      onSelect: () => openInputDialog(true)
+    }],
+    [{
+      label: `播放音色：${soundLabel}`,
+      icon: 'i-lucide-music',
+      onSelect: () => openSoundDialog(true)
+    }],
+    [{ label: '评分记录', icon: 'i-lucide-history', onSelect: () => void openHistory() }],
+    [{
+      label: pageViews.value.length > 1 ? '导出全部 MusicXML' : '导出 MusicXML',
+      icon: 'i-lucide-download',
+      onSelect: exportMusicXml
+    }],
+    [{ label: '删除曲谱', icon: 'i-lucide-trash-2', onSelect: remove }]
+  ]
+})
 </script>
 
 <template>
@@ -1494,6 +1592,14 @@ const menuItems = computed(() => [
         </div>
       </div>
 
+      <PracticeHint
+        v-if="mode === 'practice'"
+        :snapshot="practiceSnapshot"
+        :view="view"
+        :key-fifths="practiceHintKeyFifths"
+        :anchors="practiceHintAnchors"
+      />
+
       <ConfirmDialog
         v-model:open="clearOpen"
         title="清空批注"
@@ -1539,7 +1645,8 @@ const menuItems = computed(() => [
           >
             <button
               type="button"
-              class="flex items-center gap-3 rounded-lg border border-default px-4 py-3 text-left transition-colors hover:bg-elevated"
+              class="flex items-center gap-3 rounded-lg border border-default px-4 py-3 text-left transition-colors"
+              :class="preferredInput === 'microphone' ? 'bg-amber-50 ring-2 ring-amber-500' : 'hover:bg-elevated'"
               data-test="input-microphone"
               @click="confirmInput('microphone')"
             >
@@ -1554,7 +1661,8 @@ const menuItems = computed(() => [
             </button>
             <button
               type="button"
-              class="flex items-center gap-3 rounded-lg border border-default px-4 py-3 text-left transition-colors hover:bg-elevated"
+              class="flex items-center gap-3 rounded-lg border border-default px-4 py-3 text-left transition-colors"
+              :class="preferredInput === 'midi' ? 'bg-amber-50 ring-2 ring-amber-500' : 'hover:bg-elevated'"
               data-test="input-midi"
               @click="confirmInput('midi')"
             >
@@ -1576,7 +1684,63 @@ const menuItems = computed(() => [
               variant="ghost"
               label="取消"
               data-test="input-cancel"
-              @click="inputOpen = false"
+              @click="closeInputDialog"
+            />
+          </div>
+        </template>
+      </UModal>
+
+      <UModal v-model:open="soundOpen">
+        <template #header>
+          <h2 class="text-base font-semibold">
+            选择播放音色
+          </h2>
+        </template>
+        <template #body>
+          <div
+            class="grid gap-2"
+            data-test="sound-dialog"
+          >
+            <button
+              type="button"
+              class="flex items-center gap-3 rounded-lg border border-default px-4 py-3 text-left transition-colors"
+              :class="preferredSound === 'piano' ? 'bg-amber-50 ring-2 ring-amber-500' : 'hover:bg-elevated'"
+              data-test="sound-piano"
+              @click="confirmSound('piano')"
+            >
+              <UIcon
+                name="i-lucide-piano"
+                class="size-5 shrink-0 text-muted"
+              />
+              <span class="min-w-0 flex-1">
+                <span class="block text-base font-medium text-highlighted">钢琴</span>
+              </span>
+            </button>
+            <button
+              type="button"
+              class="flex items-center gap-3 rounded-lg border border-default px-4 py-3 text-left transition-colors"
+              :class="preferredSound === 'violin' ? 'bg-amber-50 ring-2 ring-amber-500' : 'hover:bg-elevated'"
+              data-test="sound-violin"
+              @click="confirmSound('violin')"
+            >
+              <UIcon
+                name="i-lucide-music"
+                class="size-5 shrink-0 text-muted"
+              />
+              <span class="min-w-0 flex-1">
+                <span class="block text-base font-medium text-highlighted">小提琴</span>
+              </span>
+            </button>
+          </div>
+        </template>
+        <template #footer>
+          <div class="flex w-full justify-end gap-2">
+            <UButton
+              color="neutral"
+              variant="ghost"
+              label="取消"
+              data-test="sound-cancel"
+              @click="closeSoundDialog"
             />
           </div>
         </template>

@@ -43,6 +43,10 @@ export interface PracticeSnapshot {
   outcome: TrackerOutcome
   stale: boolean
   engine: PracticeEngine
+  /** Wrong MIDI pitches detected since the last correct hit / target advance. */
+  wrongPitches: number[]
+  /** Latest detected input/onset timestamp, or null before input / after rearm or seek. */
+  activityAt: number | null
   error: string | null
 }
 
@@ -115,7 +119,16 @@ export function usePractice(
       complete()
       return
     }
-    const key = [update.position, update.outcome, update.stale].join('|')
+    const activityBucket = update.activityAt === null
+      ? ''
+      : Math.floor(update.activityAt / 250)
+    const key = [
+      update.position,
+      update.outcome,
+      update.stale,
+      update.wrongPitches.join(','),
+      activityBucket
+    ].join('|')
     if (key === lastKey) return
     lastKey = key
     phase.value = 'listening'
@@ -129,6 +142,8 @@ export function usePractice(
       outcome: update.outcome,
       stale: update.stale,
       engine: engine.value,
+      wrongPitches: update.wrongPitches,
+      activityAt: update.activityAt,
       error: null
     }
   }
@@ -283,6 +298,8 @@ export function usePractice(
         outcome: 'idle',
         stale: false,
         engine: 'idle',
+        wrongPitches: [],
+        activityAt: null,
         error: error.value
       }
       lastKey = ''
@@ -301,6 +318,8 @@ export function usePractice(
       outcome: 'idle',
       stale: false,
       engine: 'idle',
+      wrongPitches: [],
+      activityAt: null,
       error: null
     }
     lastKey = ''
@@ -324,6 +343,8 @@ export function usePractice(
         outcome: 'idle',
         stale: false,
         engine: 'idle',
+        wrongPitches: [],
+        activityAt: null,
         error: error.value
       }
       lastKey = ''
@@ -359,7 +380,9 @@ export function usePractice(
         ...snapshot.value,
         phase: 'paused',
         outcome: 'idle',
-        stale: false
+        stale: false,
+        wrongPitches: [],
+        activityAt: null
       }
     }
   }
@@ -374,7 +397,12 @@ export function usePractice(
     phase.value = 'listening'
     lastKey = ''
     if (snapshot.value !== null) {
-      snapshot.value = { ...snapshot.value, phase: 'listening' }
+      snapshot.value = {
+        ...snapshot.value,
+        phase: 'listening',
+        wrongPitches: [],
+        activityAt: null
+      }
     }
     if (context !== null) void context.resume().catch(() => {})
     running = true

@@ -30,6 +30,23 @@ const RENDER_OPTIONS = {
   justifyVertically: false
 } satisfies Record<string, unknown>
 
+/** Compact options for the floating practice hint's single-system staff. */
+const HINT_RENDER_OPTIONS = {
+  ...RENDER_OPTIONS,
+  scale: 52,
+  pageWidth: 520,
+  pageMarginLeft: 10,
+  pageMarginRight: 10,
+  pageMarginTop: 6,
+  pageMarginBottom: 6,
+  breaks: 'none',
+  adjustPageHeight: true,
+  svgViewBox: true,
+  header: 'none',
+  footer: 'none',
+  justifyVertically: false
+} satisfies Record<string, unknown>
+
 export interface VerovioToolkit {
   setOptions(options: Record<string, unknown>): void
   loadData(data: string): number
@@ -82,12 +99,18 @@ function readWarnings(raw: string): string[] {
   }
 }
 
+function enqueue<T>(task: () => Promise<T>): Promise<T> {
+  const run = queue.then(task)
+  queue = run.catch(() => undefined)
+  return run
+}
+
 /**
- * 渲染整份乐谱。加载失败、XML 不被接受时抛出可读的错误，由页面显示并回退到
- * 图像/文本视图，而不是留一张空白页。
+ * Render the full score. Load failures and rejected XML throw a readable error
+ * so the page can show its fallback instead of a blank page.
  */
 export function renderMusicXml(xml: string): Promise<RenderedScore> {
-  const run = queue.then(async () => {
+  return enqueue(async () => {
     const verovio = await loadVerovioToolkit()
     verovio.setOptions(RENDER_OPTIONS)
     if (verovio.loadData(xml) === 0) {
@@ -100,6 +123,29 @@ export function renderMusicXml(xml: string): Promise<RenderedScore> {
     for (let page = 1; page <= pages; page += 1) parts.push(verovio.renderToSVG(page))
     return { svg: parts.join('\n'), pages, warnings: readWarnings(verovio.getLog()) }
   })
-  queue = run.catch(() => undefined)
-  return run
+}
+
+/**
+ * Render a compact single-system practice-hint staff on the same serialized
+ * queue as full-score rendering. Main render options are restored afterwards
+ * so concurrent EngravedScore rendering keeps its page layout.
+ */
+export function renderHintMusicXml(xml: string): Promise<string> {
+  return enqueue(async () => {
+    const verovio = await loadVerovioToolkit()
+    try {
+      verovio.setOptions(HINT_RENDER_OPTIONS)
+      if (verovio.loadData(xml) === 0) {
+        console.warn('练习提示排版失败', readWarnings(verovio.getLog()))
+        throw new Error('练习提示无法排版')
+      }
+      return verovio.renderToSVG(1)
+    } finally {
+      try {
+        verovio.setOptions(RENDER_OPTIONS)
+      } catch {
+        // Toolkit teardown: nothing else to restore.
+      }
+    }
+  })
 }

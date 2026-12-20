@@ -5,8 +5,8 @@
  * 调号（升降号数）决定主音音级和八度分组；变音一律按升号记，不输出降号。
  */
 
-import { midiForPitch } from '~/lib/audio/practice'
-import type { MusicXmlPitch } from '~/lib/musicxml/document'
+import { midiForPitch } from '../audio/practice'
+import type { MusicXmlPitch } from './document'
 
 /** 简谱变音号：升号、降号或没有。当前换算只产生升号，降号留给显示层扩展。 */
 export type JianpuAccidental = '' | '#' | 'b'

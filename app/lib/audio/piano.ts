@@ -6,6 +6,8 @@
  * module during SSR is safe.
  */
 
+import type { PlaybackInstrument } from './instrument'
+
 export interface PianoPartial {
   frequency: number
   amplitude: number
@@ -17,10 +19,15 @@ export interface PianoPartialsOptions {
   inharmonicity?: number
 }
 
-export interface PianoInstrument {
-  play(frequency: number, at: number, duration: number, gain?: number): void
-  stopAll(): void
-  close(): void
+export type PianoInstrument = PlaybackInstrument
+
+export interface PianoNoteEnvelope {
+  /** Clamped sounding duration before the key-release tail starts (seconds). */
+  duration: number
+  attack: number
+  releaseStart: number
+  releaseSeconds: number
+  totalSeconds: number
 }
 
 const A4_MIDI = 69
@@ -35,6 +42,10 @@ const DEFAULT_GAIN = 0.18
 const MAX_ATTACK = 0.005
 const DURATION_ATTACK_RATIO = 0.2
 const HAMMER_NOISE_SECONDS = 0.08
+const MIN_RELEASE_SECONDS = 0.24
+const MAX_RELEASE_SECONDS = 0.42
+const RELEASE_DECAY_PER_SEMITONE = 0.0012
+const STOP_FADE_SECONDS = 0.04
 
 type PianoSource = OscillatorNode | AudioBufferSourceNode
 
@@ -44,6 +55,35 @@ interface PianoVoice {
   sources: PianoSource[]
   nodes: AudioNode[]
   stopped: boolean
+  cleaned: boolean
+}
+
+function midiForFrequency(frequency: number): number {
+  const safe = Number.isFinite(frequency) && frequency > 0 ? frequency : A4_FREQUENCY
+  return Math.round(A4_MIDI + 12 * Math.log2(safe / A4_FREQUENCY))
+}
+
+/**
+ * Pure timing model for one piano note: short hammer attack, natural sounding
+ * duration, then a register-dependent key-release exponential tail.
+ */
+export function pianoNoteEnvelope(frequency: number, duration: number): PianoNoteEnvelope {
+  const midi = midiForFrequency(frequency)
+  const safeDuration = Number.isFinite(duration)
+    ? Math.min(MAX_DURATION, Math.max(MIN_DURATION, duration))
+    : MIN_DURATION
+  const attack = Math.min(MAX_ATTACK, safeDuration * DURATION_ATTACK_RATIO)
+  const releaseSeconds = Math.min(
+    MAX_RELEASE_SECONDS,
+    Math.max(MIN_RELEASE_SECONDS, MAX_RELEASE_SECONDS - Math.max(0, midi - 21) * RELEASE_DECAY_PER_SEMITONE)
+  )
+  return {
+    duration: safeDuration,
+    attack,
+    releaseStart: safeDuration,
+    releaseSeconds,
+    totalSeconds: safeDuration + releaseSeconds
+  }
 }
 
 /** Default partial count gets darker as notes move higher. */
@@ -62,7 +102,7 @@ function defaultPartialCount(midi: number): number {
 export function pianoPartials(frequency: number, options: PianoPartialsOptions = {}): PianoPartial[] {
   if (!Number.isFinite(frequency) || frequency <= 0) return []
 
-  const midi = Math.round(A4_MIDI + 12 * Math.log2(frequency / A4_FREQUENCY))
+  const midi = midiForFrequency(frequency)
   const requestedPartials = options.partials
   const partialCount = requestedPartials !== undefined && !Number.isNaN(requestedPartials)
     ? Math.min(MAX_PARTIALS, Math.max(MIN_PARTIALS, Math.round(requestedPartials)))
@@ -149,9 +189,9 @@ export function createPianoInstrument(audio: AudioContext): PianoInstrument {
     return buffer
   }
 
-  function finishVoice(voice: PianoVoice): void {
-    if (voice.stopped) return
-    voice.stopped = true
+  function cleanupVoice(voice: PianoVoice): void {
+    if (voice.cleaned) return
+    voice.cleaned = true
     voice.fundamental.onended = null
     disconnectNodes(voice.nodes)
     voice.sources.length = 0
@@ -159,22 +199,33 @@ export function createPianoInstrument(audio: AudioContext): PianoInstrument {
     voices.delete(voice)
   }
 
+  function finishVoice(voice: PianoVoice): void {
+    cleanupVoice(voice)
+  }
+
   function stopVoice(voice: PianoVoice): void {
-    if (voice.stopped) return
+    if (voice.stopped || voice.cleaned) return
     voice.stopped = true
-    voice.fundamental.onended = null
     const now = audio.currentTime
+    const fadeEnd = now + STOP_FADE_SECONDS
+    const gain = voice.master.gain
     try {
-      voice.master.gain.cancelScheduledValues(now)
-      voice.master.gain.setValueAtTime(0, now)
+      gain.cancelScheduledValues(now)
+      if (typeof gain.cancelAndHoldAtTime === 'function') {
+        gain.cancelAndHoldAtTime(now)
+      } else {
+        gain.setValueAtTime(Math.max(0.0001, gain.value), now)
+      }
+      gain.exponentialRampToValueAtTime(0.0001, fadeEnd)
     } catch {
-      // Gain parameter is already unavailable during teardown.
+      try {
+        gain.setValueAtTime(0.0001, now)
+      } catch {
+        // Gain parameter is already unavailable during teardown.
+      }
     }
-    stopSources(voice.sources, now)
-    disconnectNodes(voice.nodes)
-    voice.sources.length = 0
-    voice.nodes.length = 0
-    voices.delete(voice)
+    stopSources(voice.sources, fadeEnd)
+    window.setTimeout(() => cleanupVoice(voice), Math.ceil(STOP_FADE_SECONDS * 1000) + 50)
   }
 
   function play(frequency: number, at: number, duration: number, gain?: number): void {
@@ -187,15 +238,13 @@ export function createPianoInstrument(audio: AudioContext): PianoInstrument {
 
     const now = audio.currentTime
     const startAt = Math.max(now, Number.isFinite(at) ? at : now)
-    const noteDuration = Number.isFinite(duration)
-      ? Math.min(MAX_DURATION, Math.max(MIN_DURATION, duration))
-      : MIN_DURATION
+    const envelope = pianoNoteEnvelope(frequency, duration)
     const requestedGain = gain ?? DEFAULT_GAIN
     const peak = Math.min(
       MAX_GAIN,
       Math.max(MIN_GAIN, Number.isFinite(requestedGain) ? requestedGain : DEFAULT_GAIN)
     )
-    const attack = Math.min(MAX_ATTACK, noteDuration * DURATION_ATTACK_RATIO)
+    const attack = envelope.attack
     const nodes: AudioNode[] = []
     const sources: PianoSource[] = []
     let master: GainNode
@@ -208,8 +257,8 @@ export function createPianoInstrument(audio: AudioContext): PianoInstrument {
       masterNode.connect(target)
       masterNode.gain.setValueAtTime(0.0001, startAt)
       masterNode.gain.linearRampToValueAtTime(peak, startAt + attack)
-      masterNode.gain.setValueAtTime(peak, startAt + Math.max(attack, noteDuration - 0.06))
-      masterNode.gain.linearRampToValueAtTime(0.0001, startAt + noteDuration)
+      masterNode.gain.setValueAtTime(peak, startAt + envelope.releaseStart)
+      masterNode.gain.exponentialRampToValueAtTime(0.0001, startAt + envelope.totalSeconds)
 
       const lowpass = audio.createBiquadFilter()
       nodes.push(lowpass)
@@ -218,7 +267,7 @@ export function createPianoInstrument(audio: AudioContext): PianoInstrument {
       lowpass.frequency.setValueAtTime(Math.min(14000, frequency * 10 + 2000), startAt)
       lowpass.frequency.exponentialRampToValueAtTime(
         Math.max(600, frequency * 2.2),
-        startAt + Math.max(0.05, noteDuration * 0.8)
+        startAt + Math.max(0.05, envelope.totalSeconds * 0.8)
       )
       lowpass.connect(masterNode)
 
@@ -240,12 +289,12 @@ export function createPianoInstrument(audio: AudioContext): PianoInstrument {
         partialGain.gain.linearRampToValueAtTime(partial.amplitude, startAt + attack)
         partialGain.gain.exponentialRampToValueAtTime(
           0.0001,
-          startAt + Math.min(noteDuration, Math.max(attack + 0.02, partial.decay))
+          startAt + Math.max(attack + 0.02, partial.decay)
         )
         oscillator.connect(partialGain)
         partialGain.connect(voiceGain)
         oscillator.start(startAt)
-        oscillator.stop(startAt + noteDuration + 0.02)
+        oscillator.stop(startAt + envelope.totalSeconds + 0.02)
         if (fundamental === null) fundamental = oscillator
       }
 
@@ -284,7 +333,8 @@ export function createPianoInstrument(audio: AudioContext): PianoInstrument {
       fundamental: root,
       sources,
       nodes,
-      stopped: false
+      stopped: false,
+      cleaned: false
     }
     root.onended = () => finishVoice(voice)
     voices.add(voice)
@@ -294,9 +344,14 @@ export function createPianoInstrument(audio: AudioContext): PianoInstrument {
     for (const voice of [...voices]) stopVoice(voice)
   }
 
+  function closeVoices(): void {
+    for (const voice of [...voices]) cleanupVoice(voice)
+  }
+
   function close(): void {
     if (closed) return
     stopAll()
+    closeVoices()
     closed = true
     const target = compressor
     if (target !== null) {

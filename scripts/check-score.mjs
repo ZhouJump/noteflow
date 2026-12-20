@@ -217,6 +217,73 @@ async function click(selector) {
   if (!clicked) throw new Error(`元素不存在：${selector}`)
 }
 
+async function mouseClickSelector(selector) {
+  const point = await evaluate(`(() => {
+    const element = document.querySelector(${JSON.stringify(selector)})
+    if (!element) return null
+    element.scrollIntoView({ block: 'center' })
+    const rect = element.getBoundingClientRect()
+    return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }
+  })()`)
+  if (point === null) throw new Error(`元素不存在：${selector}`)
+  await send('Input.dispatchMouseEvent', {
+    type: 'mousePressed', x: point.x, y: point.y, button: 'left', buttons: 1, clickCount: 1
+  })
+  await send('Input.dispatchMouseEvent', {
+    type: 'mouseReleased', x: point.x, y: point.y, button: 'left', buttons: 0, clickCount: 1
+  })
+}
+
+async function openScoreMenu() {
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    await mouseClickSelector('button[aria-label="更多操作"]')
+    await sleep(180)
+    const labels = await evaluate(
+      '[...document.querySelectorAll(\'[role="menuitem"]\')].map(item => item.textContent?.trim() ?? \'\')'
+    )
+    if (labels.length > 0) return labels
+    await sleep(250)
+  }
+  return waitFor(async () => {
+    const labels = await evaluate(
+      '[...document.querySelectorAll(\'[role="menuitem"]\')].map(item => item.textContent?.trim() ?? \'\')'
+    )
+    return labels.length > 0 ? labels : null
+  }, 5_000, 'score actions menu')
+}
+
+async function closeScoreMenu() {
+  await send('Input.dispatchKeyEvent', {
+    type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27, nativeVirtualKeyCode: 27
+  })
+  await send('Input.dispatchKeyEvent', {
+    type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27, nativeVirtualKeyCode: 27
+  })
+  await waitFor(
+    () => evaluate('document.querySelectorAll(\'[role="menuitem"]\').length === 0'),
+    5_000,
+    'score menu closed'
+  )
+}
+
+async function clickMenuItem(contains) {
+  const point = await evaluate(`(() => {
+    const item = [...document.querySelectorAll('[role="menuitem"]')]
+      .find(element => (element.textContent ?? '').includes(${JSON.stringify(contains)}))
+    if (!item) return null
+    item.scrollIntoView({ block: 'center' })
+    const rect = item.getBoundingClientRect()
+    return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }
+  })()`)
+  if (point === null) throw new Error(`菜单项不存在：${contains}`)
+  await send('Input.dispatchMouseEvent', {
+    type: 'mousePressed', x: point.x, y: point.y, button: 'left', buttons: 1, clickCount: 1
+  })
+  await send('Input.dispatchMouseEvent', {
+    type: 'mouseReleased', x: point.x, y: point.y, button: 'left', buttons: 0, clickCount: 1
+  })
+}
+
 async function attachFiles(selector, files) {
   const { root: documentRoot } = await send('DOM.getDocument', { depth: -1 })
   const { nodeId } = await send('DOM.querySelector', { nodeId: documentRoot.nodeId, selector })
@@ -819,6 +886,25 @@ try {
     const state = await switchState()
     return state.icon === icon && state.label === label ? state : null
   }, 10_000, target)
+  const layoutState = () => evaluate(`(() => {
+    const layers = [...document.querySelectorAll('[data-test="annotation-layer"]')]
+    const layersMatch = layers.length > 0 && layers.every(layer => {
+      const card = layer.parentElement
+      if (!card) return false
+      const layerRect = layer.getBoundingClientRect()
+      const cardRect = card.getBoundingClientRect()
+      return Math.abs(layerRect.left - cardRect.left) <= 1
+        && Math.abs(layerRect.top - cardRect.top) <= 1
+        && Math.abs(layerRect.width - cardRect.width) <= 1
+        && Math.abs(layerRect.height - cardRect.height) <= 1
+    })
+    return {
+      scrollWidth: document.documentElement.scrollWidth,
+      innerWidth: window.innerWidth,
+      layerCount: layers.length,
+      layersMatch
+    }
+  })()`)
   const initialSwitch = await waitSwitchState('i-lucide:image', '原图', 'image view switch icon')
   check(
     '原图视图切换按钮图标正确',
@@ -847,6 +933,14 @@ try {
     return jianpu === 2 && images === 0 ? { jianpu, images } : null
   }, 20_000, 'jianpu view')
   check('可以切换到简谱视图', jianpuView.jianpu === 2 && jianpuView.images === 0, `${jianpuView.jianpu} 页简谱`)
+  const jianpuMobileLayout = await layoutState()
+  check(
+    '简谱视图移动端无横向溢出且批注层贴合卡片',
+    jianpuMobileLayout.scrollWidth <= jianpuMobileLayout.innerWidth
+    && jianpuMobileLayout.layersMatch
+    && jianpuMobileLayout.layerCount === 2,
+    `${jianpuMobileLayout.scrollWidth} / ${jianpuMobileLayout.innerWidth}${jianpuMobileLayout.layersMatch ? '' : '，批注层不贴合'}`
+  )
   const jianpuSwitch = await waitSwitchState('i-lucide:list-music', '简谱', 'jianpu view switch icon')
   check(
     '简谱视图切换按钮图标随视图变化',
@@ -867,6 +961,19 @@ try {
     return surfaces >= 1 && images === 0 ? { surfaces, images } : null
   }, 20_000, 'staff view')
   check('可以切换到五线谱视图', staffView.surfaces >= 1 && staffView.images === 0, `${staffView.surfaces} 个五线谱`)
+  await waitFor(
+    () => evaluate('document.querySelectorAll(\'[data-test="score-surface"] svg\').length >= 1'),
+    60_000,
+    'staff svg rendered'
+  )
+  const staffMobileLayout = await layoutState()
+  check(
+    '五线谱视图移动端无横向溢出且批注层贴合卡片',
+    staffMobileLayout.scrollWidth <= staffMobileLayout.innerWidth
+    && staffMobileLayout.layersMatch
+    && staffMobileLayout.layerCount === 2,
+    `${staffMobileLayout.scrollWidth} / ${staffMobileLayout.innerWidth}${staffMobileLayout.layersMatch ? '' : '，批注层不贴合'}`
+  )
   const staffSwitch = await waitSwitchState('i-lucide:music', '五线谱', 'staff view switch icon')
   check(
     '五线谱视图切换按钮图标随视图变化',
@@ -887,12 +994,137 @@ try {
     return images === 2 && jianpu === 0 ? { images, jianpu } : null
   }, 20_000, 'image view')
   check('可以切换回原图视图', imageView.images === 2 && imageView.jianpu === 0, `${imageView.images} 页原图`)
+  const imageMobileLayout = await layoutState()
+  check(
+    '原图视图移动端无横向溢出且批注层贴合卡片',
+    imageMobileLayout.scrollWidth <= imageMobileLayout.innerWidth
+    && imageMobileLayout.layersMatch
+    && imageMobileLayout.layerCount === 2,
+    `${imageMobileLayout.scrollWidth} / ${imageMobileLayout.innerWidth}${imageMobileLayout.layersMatch ? '' : '，批注层不贴合'}`
+  )
   const imageSwitch = await waitSwitchState('i-lucide:image', '原图', 'image view switch icon again')
   check(
     '原图视图切换按钮图标随视图恢复',
     imageSwitch.icon === 'i-lucide:image' && imageSwitch.label === '原图',
     `${imageSwitch.icon} / ${imageSwitch.label}`
   )
+
+  // ---- Desktop width: jianpu, staff and image views still fit without page overflow ----
+  await send('Emulation.setDeviceMetricsOverride', {
+    width: 1280, height: 900, deviceScaleFactor: 1, mobile: false
+  })
+  await click('[data-test="view-switch"]')
+  await waitFor(
+    () => evaluate('Boolean(document.querySelector(\'[data-test="view-option-jianpu"]\'))'),
+    10_000,
+    'desktop jianpu option'
+  )
+  await click('[data-test="view-option-jianpu"]')
+  await waitFor(async () => (await count('[data-test="jianpu-score"]')) === 2, 20_000, 'desktop jianpu view')
+  await sleep(300)
+  const jianpuDesktopLayout = await layoutState()
+  check(
+    '简谱视图桌面端无横向溢出且批注层贴合卡片',
+    jianpuDesktopLayout.scrollWidth <= jianpuDesktopLayout.innerWidth && jianpuDesktopLayout.layersMatch,
+    `${jianpuDesktopLayout.scrollWidth} / ${jianpuDesktopLayout.innerWidth}`
+  )
+  await click('[data-test="view-switch"]')
+  await waitFor(
+    () => evaluate('Boolean(document.querySelector(\'[data-test="view-option-staff"]\'))'),
+    10_000,
+    'desktop staff option'
+  )
+  await click('[data-test="view-option-staff"]')
+  await waitFor(async () => (await count('[data-test="score-surface"]')) >= 1, 20_000, 'desktop staff view')
+  await waitFor(
+    () => evaluate('document.querySelectorAll(\'[data-test="score-surface"] svg\').length >= 1'),
+    60_000,
+    'desktop staff svg rendered'
+  )
+  await sleep(200)
+  const staffDesktopLayout = await layoutState()
+  check(
+    '五线谱视图桌面端无横向溢出且批注层贴合卡片',
+    staffDesktopLayout.scrollWidth <= staffDesktopLayout.innerWidth && staffDesktopLayout.layersMatch,
+    `${staffDesktopLayout.scrollWidth} / ${staffDesktopLayout.innerWidth}`
+  )
+  await click('[data-test="view-switch"]')
+  await waitFor(
+    () => evaluate('Boolean(document.querySelector(\'[data-test="view-option-image"]\'))'),
+    10_000,
+    'desktop image option'
+  )
+  await click('[data-test="view-option-image"]')
+  await waitFor(async () => (await count('[data-test="page-image"]')) === 2, 20_000, 'desktop image view')
+  await sleep(200)
+  const imageDesktopLayout = await layoutState()
+  check(
+    '原图视图桌面端无横向溢出且批注层贴合卡片',
+    imageDesktopLayout.scrollWidth <= imageDesktopLayout.innerWidth && imageDesktopLayout.layersMatch,
+    `${imageDesktopLayout.scrollWidth} / ${imageDesktopLayout.innerWidth}`
+  )
+  await send('Emulation.setDeviceMetricsOverride', {
+    width: 390, height: 844, deviceScaleFactor: 1, mobile: true
+  })
+  await sleep(300)
+
+  // ---- Preferences: defaults, menu entries, preference dialogs, persistence ----
+  const initialMenu = await openScoreMenu()
+  check(
+    '菜单包含输入方式与播放音色偏好入口',
+    initialMenu.some(label => label === '输入方式：每次询问')
+    && initialMenu.some(label => label === '播放音色：每次询问')
+    && initialMenu.some(label => label.includes('编辑信息'))
+    && initialMenu.some(label => label.includes('评分记录'))
+    && initialMenu.some(label => label.includes('MusicXML') && label.includes('导出'))
+    && initialMenu.some(label => label.includes('删除曲谱')),
+    initialMenu.join(' / ')
+  )
+  await clickMenuItem('输入方式：每次询问')
+  const inputPrefDialog = await waitFor(
+    () => evaluate('Boolean(document.querySelector(\'[data-test="input-dialog"]\'))'),
+    5_000,
+    'input preference dialog'
+  )
+  check(
+    '菜单打开输入方式偏好对话框',
+    inputPrefDialog === true
+    && (await count('[data-test="input-microphone"]')) === 1
+    && (await count('[data-test="input-midi"]')) === 1
+  )
+  await click('[data-test="input-microphone"]')
+  await waitFor(
+    () => evaluate('!document.querySelector(\'[data-test="input-dialog"]\')'),
+    5_000,
+    'input preference dialog closed'
+  )
+  const inputPrefStored = await evaluate('localStorage.getItem(\'noteflow:pref:input-mode\')')
+  const noPracticeStarted = await count('[data-test="practice-panel"]')
+  check(
+    '菜单选择输入方式后保存偏好且不开始练习',
+    inputPrefStored === 'microphone' && noPracticeStarted === 0,
+    `${String(inputPrefStored)} / 练习面板 ${noPracticeStarted}`
+  )
+  const inputMenuAfter = await openScoreMenu()
+  check(
+    '输入方式菜单标签随偏好更新',
+    inputMenuAfter.some(label => label === '输入方式：麦克风'),
+    inputMenuAfter.join(' / ')
+  )
+  await clickMenuItem('输入方式：麦克风')
+  await waitFor(
+    () => evaluate('Boolean(document.querySelector(\'[data-test="input-microphone"]\'))'),
+    5_000,
+    'input preference dialog again'
+  )
+  await click('[data-test="input-cancel"]')
+  await waitFor(
+    () => evaluate('!document.querySelector(\'[data-test="input-dialog"]\')'),
+    5_000,
+    'input preference cancelled'
+  )
+  const inputPrefCancelled = await evaluate('localStorage.getItem(\'noteflow:pref:input-mode\')')
+  check('取消输入方式偏好对话框不改动偏好', inputPrefCancelled === 'microphone', String(inputPrefCancelled))
 
   // ---- 播放模式：合成音频、底部状态条与停止 ----
   const beatState = () => evaluate(`(() => {
@@ -906,13 +1138,77 @@ try {
   })()`)
   await click('[data-test="mode-playback"]')
   await click('[data-test="transport-toggle"]')
+  const soundDialog = await waitFor(
+    () => evaluate('Boolean(document.querySelector(\'[data-test="sound-dialog"]\'))'),
+    10_000,
+    'playback sound dialog'
+  )
+  const soundOptions = await evaluate(`({
+    piano: Boolean(document.querySelector('[data-test="sound-piano"]')),
+    violin: Boolean(document.querySelector('[data-test="sound-violin"]')),
+    cancel: Boolean(document.querySelector('[data-test="sound-cancel"]')),
+    input: Boolean(document.querySelector('[data-test="input-dialog"]'))
+  })`)
+  check(
+    '首次播放先选择播放音色',
+    soundDialog === true
+    && soundOptions.piano === true
+    && soundOptions.violin === true
+    && soundOptions.cancel === true
+    && soundOptions.input === false,
+    `钢琴=${soundOptions.piano} / 小提琴=${soundOptions.violin} / 取消=${soundOptions.cancel} / 输入对话框=${soundOptions.input}`
+  )
+  const soundDialogText = await evaluate(`(() => {
+    const body = document.querySelector('[data-test="sound-dialog"]')
+    const dialog = body?.closest('[role="dialog"]') ?? document.body
+    return (dialog?.textContent ?? '').replace(/\\s+/g, ' ').trim()
+  })()`)
+  const soundDialogForbidden = ['音源', '合成', '谐波', '弓弦', '轻量', '适合单旋律']
+  check(
+    '播放音色对话框只显示简洁选项',
+    soundDialogText.includes('选择播放音色')
+    && soundDialogText.includes('钢琴')
+    && soundDialogText.includes('小提琴')
+    && soundDialogForbidden.every(term => !soundDialogText.includes(term)),
+    soundDialogText.slice(0, 120)
+  )
+  await click('[data-test="sound-cancel"]')
+  await waitFor(
+    () => evaluate('!document.querySelector(\'[data-test="sound-dialog"]\')'),
+    5_000,
+    'sound dialog cancelled'
+  )
+  const cancelledSound = await evaluate('localStorage.getItem(\'noteflow:pref:sound-source\')')
+  const cancelledPlaybackPanel = await count('[data-test="playback-panel"]')
+  check(
+    '取消播放音色对话框不开始播放也不保存偏好',
+    cancelledSound === null && cancelledPlaybackPanel === 0,
+    `${String(cancelledSound)} / 面板 ${cancelledPlaybackPanel}`
+  )
+  await click('[data-test="transport-toggle"]')
+  await waitFor(
+    () => evaluate('Boolean(document.querySelector(\'[data-test="sound-violin"]\'))'),
+    10_000,
+    'playback sound dialog reopened'
+  )
+  await click('[data-test="sound-violin"]')
+  await waitFor(
+    () => evaluate('!document.querySelector(\'[data-test="sound-dialog"]\')'),
+    10_000,
+    'sound dialog closed after choice'
+  )
   await waitFor(
     () => evaluate('Boolean(document.querySelector(\'[data-test="playback-panel"]\'))'),
     20_000,
     'playback panel'
   )
   const playbackInput = await count('[data-test="input-dialog"]')
-  check('播放模式不询问输入方式', playbackInput === 0, `${playbackInput} 个输入对话框`)
+  const savedSoundSource = await evaluate('localStorage.getItem(\'noteflow:pref:sound-source\')')
+  check(
+    '播放模式不询问输入方式',
+    playbackInput === 0 && savedSoundSource === 'violin' && (await count('[data-test="sound-dialog"]')) === 0,
+    `${playbackInput} 个输入对话框 / 音源 ${String(savedSoundSource)}`
+  )
   const playbackStatus = await waitFor(async () => {
     const value = await text('[data-test="playback-status"]')
     return value === '正在播放' ? value : ''
@@ -936,6 +1232,76 @@ try {
     'playback stopped'
   )
   check('可以停止播放', true)
+  await sleep(350)
+  const soundMenu = await openScoreMenu()
+  check(
+    '播放音色菜单标签随偏好更新',
+    soundMenu.some(label => label === '播放音色：小提琴'),
+    soundMenu.join(' / ')
+  )
+  await clickMenuItem('播放音色：小提琴')
+  const soundPrefDialog = await waitFor(
+    () => evaluate('Boolean(document.querySelector(\'[data-test="sound-dialog"]\'))'),
+    5_000,
+    'sound preference dialog'
+  )
+  check(
+    '菜单打开播放音色偏好对话框',
+    soundPrefDialog === true && (await count('[data-test="playback-panel"]')) === 0,
+    `对话框 ${soundPrefDialog} / 播放面板 ${await count('[data-test="playback-panel"]')}`
+  )
+  await click('[data-test="sound-piano"]')
+  await waitFor(
+    () => evaluate('!document.querySelector(\'[data-test="sound-dialog"]\')'),
+    5_000,
+    'sound preference dialog closed'
+  )
+  const soundAfterMenu = await evaluate('localStorage.getItem(\'noteflow:pref:sound-source\')')
+  const soundMenuAfter = await openScoreMenu()
+  check(
+    '菜单修改播放音色后保存偏好且不开始播放',
+    soundAfterMenu === 'piano'
+    && soundMenuAfter.some(label => label === '播放音色：钢琴')
+    && (await count('[data-test="playback-panel"]')) === 0,
+    `${String(soundAfterMenu)} / ${soundMenuAfter.join(' / ')}`
+  )
+  await clickMenuItem('播放音色：钢琴')
+  await waitFor(
+    () => evaluate('Boolean(document.querySelector(\'[data-test="sound-dialog"]\'))'),
+    5_000,
+    'sound preference dialog again'
+  )
+  await click('[data-test="sound-cancel"]')
+  await waitFor(
+    () => evaluate('!document.querySelector(\'[data-test="sound-dialog"]\')'),
+    5_000,
+    'sound preference cancelled'
+  )
+  const soundAfterCancel = await evaluate('localStorage.getItem(\'noteflow:pref:sound-source\')')
+  check('取消播放音色偏好对话框不改动偏好', soundAfterCancel === 'piano', String(soundAfterCancel))
+
+  await click('[data-test="transport-toggle"]')
+  const secondPlayback = await waitFor(async () => {
+    const phase = await evaluate(
+      'document.querySelector(\'[data-test="playback-panel"]\')?.getAttribute(\'data-phase\') ?? \'\''
+    )
+    return phase === 'playing' ? phase : null
+  }, 10_000, 'second playback start')
+  const secondPlaybackDialogs = await evaluate(`({
+    sound: Boolean(document.querySelector('[data-test="sound-dialog"]')),
+    input: Boolean(document.querySelector('[data-test="input-dialog"]'))
+  })`)
+  check(
+    '再次开始播放不再询问播放音色或输入方式',
+    secondPlayback === 'playing' && !secondPlaybackDialogs.sound && !secondPlaybackDialogs.input,
+    `状态 ${secondPlayback} / 音源框 ${secondPlaybackDialogs.sound} / 输入框 ${secondPlaybackDialogs.input}`
+  )
+  await click('[data-test="transport-stop"]')
+  await waitFor(
+    () => evaluate('!document.querySelector(\'[data-test="playback-panel"]\')'),
+    10_000,
+    'second playback stopped'
+  )
   await click('[data-test="mode-practice"]')
   const leftPlayback = await waitFor(async () => {
     const selected = await evaluate('document.querySelector(\'[data-test="mode-practice"]\')?.getAttribute(\'aria-selected\') === \'true\'')
@@ -1121,6 +1487,44 @@ try {
   }, 30_000, 'rhythm persisted')
   check('节奏型按曲谱保存', rhythmRestored === '4/4', rhythmRestored)
 
+  const restoredMenu = await openScoreMenu()
+  check(
+    '刷新后偏好菜单标签保持',
+    restoredMenu.some(label => label === '输入方式：麦克风')
+    && restoredMenu.some(label => label === '播放音色：钢琴'),
+    restoredMenu.join(' / ')
+  )
+  await closeScoreMenu()
+  await click('[data-test="mode-playback"]')
+  await click('[data-test="transport-toggle"]')
+  const reloadPlayback = await waitFor(async () => {
+    const phase = await evaluate(
+      'document.querySelector(\'[data-test="playback-panel"]\')?.getAttribute(\'data-phase\') ?? \'\''
+    )
+    return phase === 'playing' ? phase : null
+  }, 10_000, 'playback after reload')
+  const reloadDialogs = await evaluate(`({
+    sound: Boolean(document.querySelector('[data-test="sound-dialog"]')),
+    input: Boolean(document.querySelector('[data-test="input-dialog"]'))
+  })`)
+  check(
+    '刷新后开始播放直接使用已保存音源且不弹选择框',
+    reloadPlayback === 'playing' && !reloadDialogs.sound && !reloadDialogs.input,
+    `状态 ${reloadPlayback} / 音源框 ${reloadDialogs.sound} / 输入框 ${reloadDialogs.input}`
+  )
+  await click('[data-test="transport-stop"]')
+  await waitFor(
+    () => evaluate('!document.querySelector(\'[data-test="playback-panel"]\')'),
+    10_000,
+    'playback stopped after reload'
+  )
+  await click('[data-test="mode-practice"]')
+  await waitFor(
+    () => evaluate('document.querySelector(\'[data-test="mode-practice"]\')?.getAttribute(\'aria-selected\') === \'true\''),
+    5_000,
+    'practice mode after reload'
+  )
+
   // ---- 批注：画笔、持久化、撤销、清空 ----
   await waitFor(() => pageImageSize(0), 60_000, 'page image reloaded')
   const strokeCount = () => count('[data-page-index] [data-test="annotation-layer"] path')
@@ -1241,7 +1645,9 @@ try {
       mid,
       active: activeIndex(),
       pressed: toggle?.getAttribute('aria-pressed') === 'true',
-      phase: document.querySelector('[data-test="playback-panel"]')?.getAttribute('data-phase') ?? null
+      phase: document.querySelector('[data-test="playback-panel"]')?.getAttribute('data-phase') ?? null,
+      soundDialog: Boolean(document.querySelector('[data-test="sound-dialog"]')),
+      inputDialog: Boolean(document.querySelector('[data-test="input-dialog"]'))
     }
   })()`)
   check(
@@ -1249,7 +1655,9 @@ try {
     syncStart.mid === 1
     && syncStart.phase === 'playing'
     && syncStart.pressed === true
-    && syncStart.active === 0,
+    && syncStart.active === 0
+    && !syncStart.soundDialog
+    && !syncStart.inputDialog,
     `起始拍点 ${syncStart.mid + 1} → ${syncStart.active + 1} / 状态 ${syncStart.phase}`
   )
 
@@ -1268,12 +1676,18 @@ try {
     return {
       active: activeIndex(),
       pressed: toggle?.getAttribute('aria-pressed') === 'true',
-      phase: document.querySelector('[data-test="playback-panel"]')?.getAttribute('data-phase') ?? null
+      phase: document.querySelector('[data-test="playback-panel"]')?.getAttribute('data-phase') ?? null,
+      soundDialog: Boolean(document.querySelector('[data-test="sound-dialog"]')),
+      inputDialog: Boolean(document.querySelector('[data-test="input-dialog"]'))
     }
   })()`)
   check(
     '暂停播放时节拍器随之停止',
-    syncPause.phase === 'paused' && syncPause.pressed === false && syncPause.active === -1,
+    syncPause.phase === 'paused'
+    && syncPause.pressed === false
+    && syncPause.active === -1
+    && !syncPause.soundDialog
+    && !syncPause.inputDialog,
     `状态 ${syncPause.phase} / aria-pressed=${syncPause.pressed} / 活跃拍点=${syncPause.active}`
   )
 
@@ -1291,12 +1705,18 @@ try {
     return {
       active: dots.findIndex(dot => (dot.getAttribute('class') ?? '').includes('bg-amber-600')),
       pressed: toggle?.getAttribute('aria-pressed') === 'true',
-      phase: document.querySelector('[data-test="playback-panel"]')?.getAttribute('data-phase') ?? null
+      phase: document.querySelector('[data-test="playback-panel"]')?.getAttribute('data-phase') ?? null,
+      soundDialog: Boolean(document.querySelector('[data-test="sound-dialog"]')),
+      inputDialog: Boolean(document.querySelector('[data-test="input-dialog"]'))
     }
   })()`)
   check(
     '继续播放时重新启动节拍器并回到第一拍',
-    syncResume.phase === 'playing' && syncResume.pressed === true && syncResume.active === 0,
+    syncResume.phase === 'playing'
+    && syncResume.pressed === true
+    && syncResume.active === 0
+    && !syncResume.soundDialog
+    && !syncResume.inputDialog,
     `状态 ${syncResume.phase} / aria-pressed=${syncResume.pressed} / 起始拍点 ${syncResume.active + 1}`
   )
 
@@ -1370,19 +1790,21 @@ try {
   })
   await click('[data-test="mode-practice"]')
   await click('[data-test="transport-toggle"]')
-  await waitFor(
-    () => evaluate('Boolean(document.querySelector(\'[data-test="input-microphone"]\'))'),
-    10_000,
-    'practice input dialog'
-  )
-  await click('[data-test="input-microphone"]')
   const practiceReady = await waitFor(async () => {
     const error = await text('[data-test="practice-error"]')
     if (error.length > 0) throw new Error(error)
     const status = await text('[data-test="practice-status"]')
     return status.length > 0 && status !== '正在准备输入' ? status : ''
   }, 30_000, 'practice started')
-  check('图片曲谱可以开始练习', practiceReady.length > 0, practiceReady)
+  const practiceStartDialogs = await evaluate(`({
+    input: Boolean(document.querySelector('[data-test="input-dialog"]')),
+    sound: Boolean(document.querySelector('[data-test="sound-dialog"]'))
+  })`)
+  check(
+    '图片曲谱可以开始练习',
+    practiceReady.length > 0 && !practiceStartDialogs.input && !practiceStartDialogs.sound,
+    `${practiceReady} / 输入框 ${practiceStartDialogs.input}`
+  )
 
   // 第一个目标通常就在视口中央，不一定需要滚动；等平滑滚动落定后记下起点。
   await sleep(700)
@@ -1481,6 +1903,105 @@ try {
     Math.abs(afterSameRow - settledScroll) < 1,
     `${Math.round(settledScroll)} → ${Math.round(afterSameRow)}`
   )
+
+  // ---- Practice hint on the original-image view: idle fallback and adaptive placement ----
+  const imageHint = await waitFor(async () => {
+    const state = await evaluate(`(() => {
+      const hint = document.querySelector('[data-test="practice-hint"]')
+      if (!hint || hint.getAttribute('data-view') !== 'image' || hint.getAttribute('data-reason') !== 'idle') return null
+      const hintRect = hint.getBoundingClientRect()
+      const target = hint.querySelector('[data-test="practice-hint-target"]')
+      return {
+        view: hint.getAttribute('data-view'),
+        reason: hint.getAttribute('data-reason'),
+        fallback: Boolean(hint.querySelector('[data-test="practice-hint-fallback"]')),
+        targets: hint.querySelectorAll('[data-test="practice-hint-target"]').length,
+        wrongs: hint.querySelectorAll('[data-test="practice-hint-wrong"]').length,
+        width: Math.round(hintRect.width),
+        height: Math.round(hintRect.height),
+        targetFontSize: target ? Number.parseFloat(getComputedStyle(target).fontSize) : null,
+        overflow: hintRect.left < 0 || hintRect.right > window.innerWidth
+      }
+    })()`)
+    return state
+  }, 6_000, 'image practice hint')
+  check(
+    '原图视图空闲提示显示放大的回退',
+    imageHint.view === 'image'
+    && imageHint.reason === 'idle'
+    && imageHint.fallback === true
+    && imageHint.targets > 0
+    && imageHint.wrongs === 0
+    && imageHint.width >= 240
+    && imageHint.height >= 70
+    && imageHint.targetFontSize !== null
+    && imageHint.targetFontSize >= 14
+    && imageHint.overflow === false,
+    `${imageHint.view}/${imageHint.reason} ${imageHint.width}x${imageHint.height} font=${imageHint.targetFontSize}px`
+  )
+  const imageHintPlacement = () => evaluate(`(() => {
+    const hint = document.querySelector('[data-test="practice-hint"]')
+    const page = document.querySelectorAll('[data-page-index]')[1]
+    const row = page?.querySelector('[data-scroll-row="system-0"]')
+    if (!hint || !row) return null
+    const hintRect = hint.getBoundingClientRect()
+    const rowRect = row.getBoundingClientRect()
+    const header = document.querySelector('header[data-app-titlebar]')?.getBoundingClientRect()
+    const panel = document.querySelector('[data-test="practice-panel"]')?.getBoundingClientRect()
+    const intersects = hintRect.left < rowRect.right
+      && hintRect.right > rowRect.left
+      && hintRect.top < rowRect.bottom
+      && hintRect.bottom > rowRect.top
+    const placement = hintRect.bottom <= rowRect.top + 1
+      ? 'above'
+      : hintRect.top >= rowRect.bottom - 1 ? 'below' : 'overlap'
+    return {
+      intersects,
+      placement,
+      hintTop: Math.round(hintRect.top),
+      hintBottom: Math.round(hintRect.bottom),
+      rowTop: Math.round(rowRect.top),
+      rowBottom: Math.round(rowRect.bottom),
+      insideSafe: hintRect.top >= (header?.bottom ?? 48)
+        && hintRect.bottom <= (panel?.top ?? window.innerHeight)
+        && hintRect.left >= 0
+        && hintRect.right <= window.innerWidth
+    }
+  })()`)
+  const rowDocTop = await evaluate(`(() => {
+    const page = document.querySelectorAll('[data-page-index]')[1]
+    const row = page?.querySelector('[data-scroll-row="system-0"]')
+    if (!row) return null
+    return row.getBoundingClientRect().top + window.scrollY
+  })()`)
+  if (rowDocTop === null) throw new Error('找不到第二页谱表行')
+  await evaluate(`window.scrollTo(0, Math.max(0, ${rowDocTop} - 320))`)
+  await sleep(500)
+  const imageHintBottomRow = await imageHintPlacement()
+  check(
+    '原图提示在当前行靠下时放到行上方且不遮挡',
+    imageHintBottomRow !== null
+    && imageHintBottomRow.placement === 'above'
+    && imageHintBottomRow.intersects === false
+    && imageHintBottomRow.insideSafe === true,
+    imageHintBottomRow === null
+      ? '没有提示'
+      : `${imageHintBottomRow.placement} 提示 ${imageHintBottomRow.hintTop}–${imageHintBottomRow.hintBottom} / 行 ${imageHintBottomRow.rowTop}–${imageHintBottomRow.rowBottom}`
+  )
+  await evaluate(`window.scrollTo(0, Math.max(0, ${rowDocTop} - 120))`)
+  await sleep(500)
+  const imageHintTopRow = await imageHintPlacement()
+  check(
+    '原图提示在当前行靠上时放到行下方且不遮挡',
+    imageHintTopRow !== null
+    && imageHintTopRow.placement === 'below'
+    && imageHintTopRow.intersects === false
+    && imageHintTopRow.insideSafe === true,
+    imageHintTopRow === null
+      ? '没有提示'
+      : `${imageHintTopRow.placement} 提示 ${imageHintTopRow.hintTop}–${imageHintTopRow.hintBottom} / 行 ${imageHintTopRow.rowTop}–${imageHintTopRow.rowBottom}`
+  )
+  await screenshot('practice-hint-image.png')
 
   await click('[data-test="transport-stop"]')
   await waitFor(() => evaluate('!document.querySelector(\'[data-test="practice-panel"]\')'), 10_000, 'practice stopped')
@@ -1916,6 +2437,218 @@ try {
     && presetScores.every(entry => entry.scoreFormat === 'structured' && entry.pageCount === 0),
     presetScores.map(entry => `${entry.title}:${entry.scoreFormat}/${entry.pageCount} 页`).join(' / ')
   )
+
+  // ---- 简谱布局：双谱表预设按起拍对齐双手，和弦叠在同一列，不产生横向溢出 ----
+  const pianoScore = presetScores.find(entry => entry.title === 'G 大调小步舞曲')
+  if (pianoScore === undefined) throw new Error('钢琴自带曲集里没有 G 大调小步舞曲')
+  await open(`/scores/${pianoScore.id}`)
+  await waitFor(
+    () => evaluate('document.querySelectorAll(\'[data-test="score-surface"] [id^="nf-"]\').length > 0'),
+    120_000,
+    'piano preset verovio render'
+  )
+  await click('[data-test="view-switch"]')
+  await waitFor(
+    () => evaluate('Boolean(document.querySelector(\'[data-test="view-option-jianpu"]\'))'),
+    10_000,
+    'piano jianpu option'
+  )
+  await click('[data-test="view-option-jianpu"]')
+  const jianpuPiano = await waitFor(async () => {
+    const value = await evaluate(`(() => {
+      const measures = [...document.querySelectorAll('[data-test="jianpu-measure"]')]
+      const first = measures[0]
+      if (!first) return null
+      const columns = [...first.querySelectorAll('[data-jianpu-onset]')]
+      const noteInfo = element => [...element.querySelectorAll('[data-test="jianpu-note"]')].map(note => ({
+        anchor: Number(note.getAttribute('data-note-anchor')),
+        symbol: note.querySelector('.tabular-nums')?.textContent?.trim() ?? ''
+      }))
+      const columnInfo = columns.map(column => {
+        const slots = [...column.querySelectorAll('[data-jianpu-staff]')]
+        const staff1 = column.querySelector('[data-jianpu-staff="1"]')
+        const staff2 = column.querySelector('[data-jianpu-staff="2"]')
+        return {
+          onset: Number(column.getAttribute('data-jianpu-onset')),
+          staffs: slots.map(slot => Number(slot.getAttribute('data-jianpu-staff'))),
+          staff1: staff1 === null ? [] : noteInfo(staff1),
+          staff2: staff2 === null ? [] : noteInfo(staff2)
+        }
+      })
+      let duplicatedRest = false
+      for (const measure of measures) {
+        for (const column of measure.querySelectorAll('[data-jianpu-onset]')) {
+          for (const slot of column.querySelectorAll('[data-jianpu-staff]')) {
+            const rests = [...slot.querySelectorAll('[data-test="jianpu-note"]')]
+              .filter(note => note.querySelector('.tabular-nums')?.textContent?.trim() === '0')
+            if (rests.length > 1) duplicatedRest = true
+          }
+        }
+      }
+      const firstMeasureNotes = columnInfo.flatMap(column => [...column.staff1, ...column.staff2])
+      const firstColumnElement = columns[0]
+      const slotOne = firstColumnElement?.querySelector('[data-jianpu-staff="1"]')
+      const slotTwo = firstColumnElement?.querySelector('[data-jianpu-staff="2"]')
+      const slotOneRect = slotOne?.getBoundingClientRect()
+      const slotTwoRect = slotTwo?.getBoundingClientRect()
+      const handGap = slotOneRect && slotTwoRect
+        ? Math.round(Math.max(0, slotTwoRect.top - slotOneRect.bottom) * 10) / 10
+        : null
+      const measureRects = measures.map(measure => measure.getBoundingClientRect())
+      let measureGap = Number.POSITIVE_INFINITY
+      for (let index = 1; index < measureRects.length; index += 1) {
+        const previous = measureRects[index - 1]
+        const current = measureRects[index]
+        let gap = Number.NaN
+        if (current.top >= previous.bottom - 1) gap = current.top - previous.bottom
+        else if (previous.top >= current.bottom - 1) gap = previous.top - current.bottom
+        else if (current.left >= previous.right - 1) gap = current.left - previous.right
+        else if (previous.left >= current.right - 1) gap = previous.left - current.right
+        if (Number.isFinite(gap) && gap >= 0) measureGap = Math.min(measureGap, gap)
+      }
+      const symbol = first.querySelector('[data-test="jianpu-note"] .tabular-nums')
+      const fontSize = symbol ? Number.parseFloat(getComputedStyle(symbol).fontSize) : null
+      const slotTopsOne = columns.map(column => {
+        const slot = column.querySelector('[data-jianpu-staff="1"]')
+        return slot ? Math.round(slot.getBoundingClientRect().top) : null
+      })
+      const slotTopsTwo = columns.map(column => {
+        const slot = column.querySelector('[data-jianpu-staff="2"]')
+        return slot ? Math.round(slot.getBoundingClientRect().top) : null
+      })
+      const digitTopsOne = columns.map(column => {
+        const digit = column.querySelector('[data-jianpu-staff="1"] [data-test="jianpu-note"] .tabular-nums')
+        return digit ? Math.round(digit.getBoundingClientRect().top) : null
+      })
+      const card = document.querySelector('[data-test="jianpu-score"]')
+      const layer = card?.querySelector('[data-test="annotation-layer"]')
+      const cardRect = card?.getBoundingClientRect()
+      const layerRect = layer?.getBoundingClientRect()
+      const annotationMatches = Boolean(cardRect && layerRect
+        && Math.abs(cardRect.left - layerRect.left) <= 1
+        && Math.abs(cardRect.top - layerRect.top) <= 1
+        && Math.abs(cardRect.width - layerRect.width) <= 1
+        && Math.abs(cardRect.height - layerRect.height) <= 1)
+      return {
+        measureCount: measures.length,
+        columns: columns.length,
+        columnInfo,
+        bothStaffSlots: columnInfo.every(entry => entry.staffs.join(',') === '1,2'),
+        firstMeasureAnchors: firstMeasureNotes.map(note => note.anchor),
+        duplicatedRest,
+        overflow: document.documentElement.scrollWidth - window.innerWidth,
+        handGap,
+        measureGap: Number.isFinite(measureGap) ? Math.round(measureGap * 10) / 10 : null,
+        fontSize,
+        annotationMatches,
+        slotTopsOne,
+        slotTopsTwo,
+        digitTopsOne,
+        columnTopAligned: new Set(slotTopsOne).size === 1
+          && new Set(slotTopsTwo).size === 1
+          && new Set(digitTopsOne).size === 1
+      }
+    })()`)
+    return value && value.columns > 0 ? value : null
+  }, 30_000, 'piano jianpu layout')
+  const firstPianoColumn = jianpuPiano.columnInfo[0]
+  check(
+    '钢琴简谱首小节双手谱表按起拍对齐',
+    jianpuPiano.columns === 5
+    && jianpuPiano.bothStaffSlots === true
+    && jianpuPiano.firstMeasureAnchors.length === 9
+    && new Set(jianpuPiano.firstMeasureAnchors).size === 9
+    && firstPianoColumn !== undefined
+    && firstPianoColumn.onset === 0
+    && firstPianoColumn.staff1.length === 1
+    && firstPianoColumn.staff1[0].anchor === 0
+    && firstPianoColumn.staff1[0].symbol === '5'
+    && firstPianoColumn.staff2.length === 3
+    && firstPianoColumn.staff2.map(note => note.anchor).join(',') === '7,6,5'
+    && firstPianoColumn.staff2.map(note => note.symbol).join(',') === '5,3,1'
+    && jianpuPiano.columnInfo.map(column => column.onset).join(',') === '0,1,1.5,2,2.5'
+    && jianpuPiano.columnInfo.map(column => column.staff1[0]?.anchor ?? -1).join(',') === '0,1,2,3,4',
+    `列 ${jianpuPiano.columns} / 左手首列 ${firstPianoColumn?.staff2.map(note => `${note.symbol}#${note.anchor}`).join(' ')}`
+  )
+  check('钢琴简谱没有重复休止符', jianpuPiano.duplicatedRest === false)
+  check(
+    '钢琴简谱在手机宽度下没有横向溢出',
+    jianpuPiano.overflow <= 0 && jianpuPiano.annotationMatches === true,
+    `横向溢出 ${jianpuPiano.overflow}px / 批注层${jianpuPiano.annotationMatches ? '贴合' : '不贴合'}`
+  )
+  check(
+    '钢琴简谱音符字号紧凑',
+    jianpuPiano.fontSize !== null && jianpuPiano.fontSize <= 19 && jianpuPiano.fontSize >= 14,
+    `${jianpuPiano.fontSize}px`
+  )
+  check(
+    '钢琴简谱同节双手间距紧凑且小节间距更明显',
+    jianpuPiano.handGap !== null
+    && jianpuPiano.handGap <= 24
+    && jianpuPiano.measureGap !== null
+    && jianpuPiano.measureGap > jianpuPiano.handGap
+    && jianpuPiano.measureGap > 0,
+    `同节 ${jianpuPiano.handGap}px / 小节 ${jianpuPiano.measureGap}px`
+  )
+  check(
+    '钢琴简谱同小节各列与数字顶部对齐',
+    jianpuPiano.columnTopAligned === true,
+    `谱表1顶 ${jianpuPiano.slotTopsOne.join(',')} / 谱表2顶 ${jianpuPiano.slotTopsTwo.join(',')} / 数字顶 ${jianpuPiano.digitTopsOne.join(',')}`
+  )
+  await screenshot('piano-jianpu-mobile.png')
+  await send('Emulation.setDeviceMetricsOverride', {
+    width: 1280, height: 900, deviceScaleFactor: 1, mobile: false
+  })
+  await sleep(600)
+  const pianoDesktopLayout = await layoutState()
+  check(
+    '钢琴简谱桌面端无横向溢出且批注层贴合卡片',
+    pianoDesktopLayout.scrollWidth <= pianoDesktopLayout.innerWidth && pianoDesktopLayout.layersMatch,
+    `${pianoDesktopLayout.scrollWidth} / ${pianoDesktopLayout.innerWidth}`
+  )
+  const pianoDesktopAlignment = await evaluate(`(() => {
+    const measures = [...document.querySelectorAll('[data-test="jianpu-measure"]')]
+    const items = measures.map(measure => {
+      const rect = measure.getBoundingClientRect()
+      return {
+        top: Math.round(rect.top),
+        height: Math.round(rect.height),
+        row: measure.getAttribute('data-scroll-row')
+      }
+    })
+    const rows = []
+    for (const item of items) {
+      const row = rows.find(entry => Math.abs(entry.top - item.top) <= 4)
+      if (row) row.items.push(item)
+      else rows.push({ top: item.top, items: [item] })
+    }
+    const multi = rows.filter(row => row.items.length >= 2)
+    return {
+      measureCount: measures.length,
+      rowsWithMultiple: multi.length,
+      rowIdsPresent: items.every(item => item.row !== null && item.row !== ''),
+      rowIdsConsistent: multi.every(row => new Set(row.items.map(item => item.row)).size === 1),
+      differingHeights: multi.some(row => new Set(row.items.map(item => item.height)).size > 1),
+      sample: multi[0]?.items.map(item => ({
+        top: item.top,
+        height: item.height,
+        row: item.row
+      })) ?? []
+    }
+  })()`)
+  check(
+    '钢琴简谱同排小节顶部对齐且自动滚动行号一致',
+    pianoDesktopAlignment.rowsWithMultiple > 0
+    && pianoDesktopAlignment.rowIdsPresent
+    && pianoDesktopAlignment.rowIdsConsistent
+    && pianoDesktopAlignment.differingHeights,
+    `${pianoDesktopAlignment.rowsWithMultiple} 排多小节 / 高低不同 ${pianoDesktopAlignment.differingHeights} / 行号一致 ${pianoDesktopAlignment.rowIdsConsistent} / ${pianoDesktopAlignment.sample.map(item => `${item.top}:${item.height}:${item.row}`).join(' ')}`
+  )
+  await screenshot('piano-jianpu-desktop.png')
+  await send('Emulation.setDeviceMetricsOverride', {
+    width: 390, height: 844, deviceScaleFactor: 1, mobile: true
+  })
+  await sleep(300)
 
   // 小提琴曲集与钢琴曲集分开安装，曲目是巴赫无伴奏组曲／奏鸣曲的乐章。
   await open('/')

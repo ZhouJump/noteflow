@@ -16,7 +16,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { pianoPartials } from '../app/lib/audio/piano.ts'
+import { pianoNoteEnvelope, pianoPartials } from '../app/lib/audio/piano.ts'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const root = path.resolve(here, '..')
@@ -117,6 +117,66 @@ try {
     'base decay clamps at low end to <= 5.5',
     veryLow[0] !== undefined && veryLow[0].decay <= 5.5 && Math.abs(veryLow[0].decay - 5.5) < 1e-12,
     `${veryLow[0]?.decay}`
+  )
+
+  // Natural key-release tail model.
+  const envelope = pianoNoteEnvelope(440, 0.5)
+  check(
+    'note envelope has finite positive attack and natural release tail',
+    Number.isFinite(envelope.attack)
+    && envelope.attack > 0
+    && envelope.attack < envelope.duration
+    && envelope.releaseSeconds > 0
+    && envelope.releaseStart === envelope.duration
+    && envelope.totalSeconds > envelope.duration,
+    `attack=${envelope.attack.toFixed(3)} tail=${envelope.releaseSeconds.toFixed(3)} total=${envelope.totalSeconds.toFixed(3)}`
+  )
+  check(
+    'release tail extends beyond note duration by release seconds',
+    Math.abs(envelope.totalSeconds - (envelope.duration + envelope.releaseSeconds)) < 1e-9
+    && envelope.totalSeconds > envelope.duration + 0.2
+  )
+  check(
+    'release tail stays in musical 0.24–0.42s range',
+    envelope.releaseSeconds >= 0.24 && envelope.releaseSeconds <= 0.42,
+    `${envelope.releaseSeconds.toFixed(3)}`
+  )
+  const lowEnv = pianoNoteEnvelope(frequencyForMidi(24), 0.5)
+  const highEnv = pianoNoteEnvelope(frequencyForMidi(96), 0.5)
+  check(
+    'low register releases longer than high register',
+    lowEnv.releaseSeconds > highEnv.releaseSeconds
+    && lowEnv.releaseSeconds <= 0.42
+    && highEnv.releaseSeconds >= 0.24,
+    `${lowEnv.releaseSeconds.toFixed(3)} > ${highEnv.releaseSeconds.toFixed(3)}`
+  )
+  const envMidis = [36, 60, 84, 108].map(midi => pianoNoteEnvelope(frequencyForMidi(midi), 0.5).releaseSeconds)
+  check(
+    'release length is non-increasing across higher registers',
+    envMidis.every((value, index) => index === 0 || value <= envMidis[index - 1] + 1e-12),
+    envMidis.map(value => value.toFixed(3)).join(' >= ')
+  )
+  const invalidDurationEnv = pianoNoteEnvelope(440, NaN)
+  const shortEnv = pianoNoteEnvelope(440, -5)
+  const longEnv = pianoNoteEnvelope(440, 999)
+  check(
+    'invalid and extreme durations clamp to finite ranges',
+    [invalidDurationEnv, shortEnv, longEnv].every(entry => Number.isFinite(entry.totalSeconds)
+      && entry.duration >= 0.05
+      && entry.duration <= 4
+      && entry.attack > 0
+      && entry.attack < entry.duration
+      && entry.releaseSeconds > 0),
+    `${shortEnv.duration} / ${longEnv.duration}`
+  )
+  const invalidFrequencyEnv = pianoNoteEnvelope(NaN, 0.5)
+  check(
+    'invalid frequency still produces a finite envelope',
+    Object.values(invalidFrequencyEnv).every(Number.isFinite)
+  )
+  check(
+    'envelope is deterministic',
+    JSON.stringify(envelope) === JSON.stringify(pianoNoteEnvelope(440, 0.5))
   )
 
   const failed = checks.filter(entry => !entry.ok)

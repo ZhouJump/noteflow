@@ -216,6 +216,10 @@ export interface TrackerUpdate {
   total: number
   matched: number
   octaveMatches: number
+  /** Wrong MIDI pitches heard since the last correct hit / target advance. */
+  wrongPitches: number[]
+  /** Latest detected input/onset timestamp, or null before input or after rearm/seek. */
+  activityAt: number | null
 }
 
 export interface PracticeTrackerOptions {
@@ -281,6 +285,10 @@ export class PracticeTracker {
   private previousTargetPitches = new Set<number>()
   /** 复音模式：卡住以后听到的目标之外的音高（只留最近 24 个），用来重新定位。 */
   private heardRun: number[] = []
+  /** MIDI pitches detected that do not match the current target (deduped, newest last). */
+  private wrongPitches: number[] = []
+  /** Timestamp of the most recent usable input frame/onset or target advance. */
+  private activityAt: number | null = null
 
   constructor(targets: PracticeTarget[], options: Partial<PracticeTrackerOptions> = {}) {
     this.targets = targets
@@ -317,6 +325,7 @@ export class PracticeTracker {
       && frequency > 0
       && frame.clarity >= this.options.minClarity
       && frame.rms >= this.options.minRms
+    if (usable) this.activityAt = frame.at
     if (!usable) {
       // 确认起音时掉一帧（换弓、擦弦）：声音还在就先留着已经攒下的帧。
       // 已经推进过的持续音不在这里宽容，掉帧要重新布防，换弓后的重复音才能重新起音。
@@ -390,9 +399,11 @@ export class PracticeTracker {
     if (match === null) {
       const jump = this.findJump()
       if (jump !== null) return this.performJump(jump, midi)
+      this.recordWrong(midi)
       return this.report('unmatched')
     }
 
+    this.wrongPitches = []
     this.handHits.add(match.hand)
     this.handOctave ||= match.octave
     this.lastMidi = midi
@@ -434,6 +445,10 @@ export class PracticeTracker {
 
     // 低音伴奏、另一声部里比目标低一个八度以上的音不参与当前目标的匹配。
     const observed = (frame.pitches ?? []).filter(pitch => Number.isFinite(pitch))
+    if (frame.rms >= this.options.minRms
+      && (observed.length > 0 || (frame.onsets?.length ?? 0) > 0)) {
+      this.activityAt = frame.at
+    }
     const active = observed.filter(pitch => this.withinTargetRange(target, pitch))
     // 对比上一帧要用过滤前的集合：目标一换，过滤条件就变了，不能跨目标比较。
     const previous = this.previousPitches
@@ -476,6 +491,7 @@ export class PracticeTracker {
         if (!target.pitches.includes(pitch) && this.heardRun[this.heardRun.length - 1] !== pitch) {
           this.heardRun.push(pitch)
         }
+        if (!target.pitches.includes(pitch)) this.recordWrong(pitch)
       }
       if (this.heardRun.length > 24) this.heardRun.splice(0, this.heardRun.length - 24)
       const recovered = this.recover()
@@ -483,6 +499,7 @@ export class PracticeTracker {
       return this.report('unmatched')
     }
 
+    this.wrongPitches = []
     this.lastMatchAt = frame.at
     this.lastAdvanceAt = frame.at
     this.lastHandAt = frame.at
@@ -528,6 +545,7 @@ export class PracticeTracker {
     if (best === null) return null
     this.index = best.start + window
     this.heardRun = []
+    this.wrongPitches = []
     this.handHits.clear()
     this.handOctave = false
     this.lastHandAt = 0
@@ -556,6 +574,8 @@ export class PracticeTracker {
     this.previousPitches = new Set()
     this.previousTargetPitches = new Set()
     this.heardRun = []
+    this.wrongPitches = []
+    this.activityAt = null
     return this.report(this.done ? 'done' : 'idle')
   }
 
@@ -582,6 +602,8 @@ export class PracticeTracker {
     this.previousPitches = new Set()
     this.previousTargetPitches = new Set()
     this.heardRun = []
+    this.wrongPitches = []
+    this.activityAt = null
     return this.report(this.done ? 'done' : 'idle')
   }
 
@@ -640,7 +662,19 @@ export class PracticeTracker {
     this.lastMatchAt = this.now
     this.armed = false
     this.runConsumed = true
+    this.wrongPitches = []
+    this.activityAt = this.now
     return this.report(this.done ? 'done' : 'jumped')
+  }
+
+  private recordWrong(pitch: number): void {
+    if (!Number.isFinite(pitch)) return
+    const value = Math.round(pitch)
+    if (this.wrongPitches.includes(value)) return
+    this.wrongPitches.push(value)
+    if (this.wrongPitches.length > 6) {
+      this.wrongPitches.splice(0, this.wrongPitches.length - 6)
+    }
   }
 
   /**
@@ -694,7 +728,9 @@ export class PracticeTracker {
       position: this.index,
       total: this.targets.length,
       matched: this.matched,
-      octaveMatches: this.octaveMatches
+      octaveMatches: this.octaveMatches,
+      wrongPitches: [...this.wrongPitches],
+      activityAt: this.activityAt
     }
   }
 }

@@ -1,19 +1,21 @@
 /**
- * Playback mode: schedule the score's practice targets on a synthesized piano.
+ * Playback mode: schedule the score's practice targets on a synthesized instrument.
  *
  * Targets match practice mode (`PracticeTarget`, filtered by hand). Each target's
- * pitches are scheduled through a lightweight piano instrument (additive partials
- * with hammer noise); note duration runs until the next target onset (one quarter
- * for the final target) with a small tail gap so repeated notes re-articulate.
- * Scheduling uses a 25ms lookahead loop (120ms horizon); pause/stop/seek stops all
- * active piano voices immediately. Playback position follows `audio.currentTime`
- * rather than wall-clock timers.
+ * pitches are scheduled through the selected lightweight instrument (piano
+ * partials with hammer noise or bowed violin synthesis); note duration runs until
+ * the next target onset (one quarter for the final target) with a small gap so
+ * repeated notes re-articulate. Natural completion leaves the final release tail
+ * ringing; explicit pause/stop/seek fades active voices quickly. Playback position
+ * follows `audio.currentTime` rather than wall-clock timers.
  *
- * Runs only in the browser: AudioContext and the piano instrument are created
- * lazily in `start()`, so importing this module during SSR is safe.
+ * Runs only in the browser: AudioContext and the instrument are created lazily in
+ * `start()`, so importing this module during SSR is safe.
  */
 
-import { createPianoInstrument, type PianoInstrument } from '~/lib/audio/piano'
+import type { PlaybackInstrument, PlaybackSoundSource } from '~/lib/audio/instrument'
+import { createPianoInstrument } from '~/lib/audio/piano'
+import { createViolinInstrument } from '~/lib/audio/violin'
 import {
   buildPracticeTargets,
   frequencyForMidi,
@@ -38,8 +40,10 @@ export interface PlaybackSnapshot {
 const AUDIO_UNAVAILABLE = '无法播放：这个浏览器用不了音频播放。'
 /** 没有可播放目标（休止符、空曲谱）。 */
 const NO_TARGETS = '这份曲谱没有可播放的音符。'
-/** Playback failed while scheduling notes through the piano instrument. */
-const PIANO_ERROR = '无法播放：钢琴音源出错，请重试。'
+/** Playback failed while scheduling notes through the active instrument. */
+const PIANO_ERROR = '无法播放：钢琴播放出错，请重试。'
+const VIOLIN_ERROR = '无法播放：小提琴播放出错，请重试。'
+const INSTRUMENT_ERROR = '无法播放：播放出错，请重试。'
 
 /** 调度循环间隔与前瞻窗口：暂停、停止最多滞后约一个间隔就生效。 */
 const LOOKAHEAD_MS = 25
@@ -62,6 +66,8 @@ export function usePlayback(
     onBegin?: () => void
     /** Called once when a playback run reaches the end and returns to idle. */
     onComplete?: () => void
+    /** Selects the synthesis instrument per run; defaults to piano when omitted. */
+    soundSource?: () => PlaybackSoundSource
   } = {}
 ) {
   const phase = ref<PlaybackPhase>('idle')
@@ -74,8 +80,9 @@ export function usePlayback(
 
   let targets: PracticeTarget[] = []
   let context: AudioContext | null = null
-  /** Piano instrument tied to the current AudioContext, created lazily after resume. */
-  let instrument: PianoInstrument | null = null
+  /** Active instrument tied to the current AudioContext, created lazily after resume. */
+  let instrument: PlaybackInstrument | null = null
+  let instrumentSource: PlaybackSoundSource | null = null
   let timer: number | null = null
   /** 每次 start/stop 递增；异步恢复被后来的操作打断时用它丢弃旧会话。 */
   let generation = 0
@@ -104,13 +111,42 @@ export function usePlayback(
     return context
   }
 
-  /** Build the piano instrument once; failures become a user-facing playback error. */
-  function ensureInstrument(audio: AudioContext): PianoInstrument | null {
-    if (instrument !== null) return instrument
+  function resolveSource(): PlaybackSoundSource {
+    return options.soundSource?.() === 'violin' ? 'violin' : 'piano'
+  }
+
+  function instrumentError(): string {
+    const source = instrumentSource ?? resolveSource()
+    if (source === 'violin') return VIOLIN_ERROR
+    if (source === 'piano') return PIANO_ERROR
+    return INSTRUMENT_ERROR
+  }
+
+  function closeInstrument(): void {
+    const current = instrument
+    instrument = null
+    instrumentSource = null
+    if (current === null) return
     try {
-      instrument = createPianoInstrument(audio)
+      current.close()
+    } catch {
+      // Ignore teardown errors during source swaps or unmount.
+    }
+  }
+
+  /** Build or switch the requested instrument; failures become a playback error. */
+  function ensureInstrument(audio: AudioContext): PlaybackInstrument | null {
+    const source = resolveSource()
+    if (instrument !== null && instrumentSource === source) return instrument
+    if (instrument !== null) closeInstrument()
+    try {
+      instrument = source === 'violin'
+        ? createViolinInstrument(audio)
+        : createPianoInstrument(audio)
+      instrumentSource = source
     } catch {
       instrument = null
+      instrumentSource = null
     }
     return instrument
   }
@@ -203,10 +239,13 @@ export function usePlayback(
     publish(true)
   }
 
-  /** Completion returns to the initial idle state; the page handles feedback. */
+  /**
+   * Completion returns to the initial idle state while letting the final
+   * scheduled release tail ring naturally; the page handles feedback. The next
+   * start/stop/close stops any still-ringing voices cleanly.
+   */
   function finish(): void {
     stopScheduler()
-    releaseSound()
     generation += 1
     position = 0
     runStart = 0
@@ -230,7 +269,7 @@ export function usePlayback(
       try {
         playTarget(nextTarget, Math.max(at, now))
       } catch {
-        enterError(PIANO_ERROR)
+        enterError(instrumentError())
         return
       }
       nextTarget += 1
@@ -296,7 +335,7 @@ export function usePlayback(
     // Create the instrument right after resume, still inside the user gesture task.
     if (ensureInstrument(audio) === null) {
       starting = false
-      enterError(AUDIO_UNAVAILABLE)
+      enterError(instrumentError())
       return
     }
     starting = false
@@ -310,11 +349,11 @@ export function usePlayback(
     const now = audio === null ? originAt : audio.currentTime
     const index = audio === null ? position : indexAt(now)
     stopScheduler()
-    releaseSound()
     if (index >= targets.length) {
       finish()
       return
     }
+    releaseSound()
     position = index
     phase.value = 'paused'
     publish(true)
@@ -374,15 +413,7 @@ export function usePlayback(
     onBeforeUnmount(() => {
       document.removeEventListener('visibilitychange', onVisibility)
       stop()
-      const piano = instrument
-      instrument = null
-      if (piano !== null) {
-        try {
-          piano.close()
-        } catch {
-          // Ignore teardown errors during unmount.
-        }
-      }
+      closeInstrument()
       const audio = context
       context = null
       if (audio !== null) void audio.close().catch(() => {})

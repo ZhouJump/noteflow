@@ -356,14 +356,14 @@ ${second}
   fs.writeFileSync(fixturePath, xml)
 }
 
-/** 60 BPM 的八个四分音符：1 秒静音后每 1 秒一个音，音长 0.35 秒。 */
+/** 60 BPM 的八个四分音符：1 秒静音后每 1 秒一个音，音长 0.35 秒；结尾留长静音让第二轮等待阶段稳定。 */
 function writeWav() {
   const sampleRate = 48_000
   const mids = [60, 62, 64, 65, 67, 69, 71, 72]
   const lead = 1
   const step = 1
   const tone = 0.35
-  const tail = 2
+  const tail = 12
   const totalSamples = Math.ceil((lead + mids.length * step + tail) * sampleRate)
   const data = Buffer.alloc(totalSamples * 2)
   const fade = 0.012
@@ -684,6 +684,8 @@ async function runBrowserChecks() {
       scoringDialogText.replace(/\s+/g, ' ').slice(0, 80)
     )
     await click('[data-test="input-microphone"]')
+    const savedInputPreference = await evaluate('localStorage.getItem(\'noteflow:pref:input-mode\')')
+    check('评分输入方式保存到本机偏好', savedInputPreference === 'microphone', String(savedInputPreference))
     await waitFor(
       () => evaluate('!document.querySelector(\'[data-test="input-dialog"]\')'),
       10_000,
@@ -780,6 +782,15 @@ async function runBrowserChecks() {
       5_000,
       'score menu'
     )
+    const menuLabels = await evaluate(
+      '[...document.querySelectorAll(\'[role="menuitem"]\')].map(item => item.textContent?.trim() ?? \'\')'
+    )
+    check(
+      '评分页菜单包含输入方式与播放音色偏好入口',
+      menuLabels.some(label => label === '输入方式：麦克风')
+      && menuLabels.some(label => label === '播放音色：每次询问'),
+      menuLabels.join(' / ')
+    )
     await mouseClick(
       '[...document.querySelectorAll(\'[role="menuitem"]\')].find(item => item.textContent.includes(\'评分记录\'))'
     )
@@ -799,23 +810,23 @@ async function runBrowserChecks() {
     check('历史记录可以打开成绩详情', detail === true)
     await click('[data-test="score-result-close"]')
 
-    // 暂停：继续后回到等待当前音，而不是沿用暂停前的时间线。
+    // 暂停：已保存麦克风偏好，直接开始且不再弹输入方式对话框。
     await click('[data-test="transport-toggle"]')
-    await waitFor(
-      () => evaluate('Boolean(document.querySelector(\'[data-test="input-microphone"]\'))'),
-      10_000,
-      'input dialog after result'
-    )
-    await click('[data-test="input-microphone"]')
-    await waitFor(
-      () => evaluate('!document.querySelector(\'[data-test="input-dialog"]\')'),
-      10_000,
-      'input dialog closed after result'
-    )
-    await waitFor(async () => {
+    const restartedPhase = await waitFor(async () => {
       const phase = await evaluate('document.querySelector(\'[data-test="score-panel"]\')?.dataset.phase ?? \'\'')
       return phase === 'waiting' || phase === 'running' ? phase : ''
     }, 20_000, 'score restarted')
+    const secondRoundDialogs = await evaluate(`({
+      input: Boolean(document.querySelector('[data-test="input-dialog"]')),
+      sound: Boolean(document.querySelector('[data-test="sound-dialog"]'))
+    })`)
+    check(
+      '再次开始评分直接使用已保存输入方式',
+      restartedPhase !== '' && !secondRoundDialogs.input && !secondRoundDialogs.sound,
+      `${restartedPhase} / 输入框 ${secondRoundDialogs.input}`
+    )
+    // Give the microphone listener setup time to finish before pausing/resuming.
+    await sleep(700)
     await click('[data-test="transport-toggle"]')
     const paused = await waitFor(
       () => evaluate('document.querySelector(\'[data-test="score-panel"]\')?.dataset.phase ?? \'\'')
@@ -824,8 +835,11 @@ async function runBrowserChecks() {
       'score paused'
     )
     check('评分可以暂停', paused === 'paused', paused)
-    const pausedDialog = await count('[data-test="input-dialog"]')
-    check('暂停不弹出输入方式对话框', pausedDialog === 0, `${pausedDialog} 个输入对话框`)
+    const pausedDialog = await evaluate(`({
+      input: Boolean(document.querySelector('[data-test="input-dialog"]')),
+      sound: Boolean(document.querySelector('[data-test="sound-dialog"]'))
+    })`)
+    check('暂停不弹出输入方式对话框', !pausedDialog.input && !pausedDialog.sound, `输入框 ${pausedDialog.input}`)
     await click('[data-test="transport-toggle"]')
     const resumed = await waitFor(
       () => evaluate('document.querySelector(\'[data-test="score-panel"]\')?.dataset.phase ?? \'\'')
@@ -834,8 +848,11 @@ async function runBrowserChecks() {
       'score resumed waiting'
     )
     check('继续评分回到等待当前音', resumed === 'waiting', resumed)
-    const resumedDialog = await count('[data-test="input-dialog"]')
-    check('继续评分不弹出输入方式对话框', resumedDialog === 0, `${resumedDialog} 个输入对话框`)
+    const resumedDialog = await evaluate(`({
+      input: Boolean(document.querySelector('[data-test="input-dialog"]')),
+      sound: Boolean(document.querySelector('[data-test="sound-dialog"]'))
+    })`)
+    check('继续评分不弹出输入方式对话框', !resumedDialog.input && !resumedDialog.sound, `输入框 ${resumedDialog.input}`)
     await click('[data-test="transport-stop"]')
 
     return { scoreId, score, resultNotes, meta, run, historyCount }
