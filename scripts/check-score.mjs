@@ -686,6 +686,163 @@ const check = (label, ok, detail = '') => {
   return ok
 }
 
+const startHintOverlapMonitor = async label => evaluate(`(() => {
+  if (window.__hintOverlapMonitor) window.__hintOverlapMonitor.stop()
+  const state = {
+    label: ${JSON.stringify(label)},
+    active: true,
+    visibleSamples: 0,
+    overlapCount: 0,
+    unsafeCount: 0,
+    maxOverlapArea: 0,
+    minGap: null,
+    states: {},
+    overlapSamples: []
+  }
+  const rectOf = el => {
+    const r = el.getBoundingClientRect()
+    return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height }
+  }
+  const sample = () => {
+    if (!state.active) return
+    const hint = document.querySelector('[data-test="practice-hint"]')
+    if (!hint) return
+    const hintRect = rectOf(hint)
+    if (hintRect.width <= 0 || hintRect.height <= 0) return
+    state.visibleSamples += 1
+    const reason = hint.getAttribute('data-reason') ?? ''
+    const staff = hint.querySelector('[data-test="practice-hint-staff"]')
+    const stateKey = reason + ':' + (staff?.getAttribute('data-state') ?? 'fallback')
+    state.states[stateKey] = (state.states[stateKey] ?? 0) + 1
+    const refs = (hint.getAttribute('data-anchors') ?? '').split(',').map(part => {
+      const [pageIndex, index] = part.split(':').map(Number)
+      return { pageIndex, index }
+    }).filter(ref => Number.isFinite(ref.pageIndex) && Number.isFinite(ref.index))
+    const obstacles = []
+    const pushObstacle = (kind, rect) => {
+      if (rect.width === 0 && rect.height === 0) return
+      if (obstacles.some(item => item.kind === kind
+        && Math.abs(item.rect.left - rect.left) < 0.5
+        && Math.abs(item.rect.top - rect.top) < 0.5
+        && Math.abs(item.rect.right - rect.right) < 0.5
+        && Math.abs(item.rect.bottom - rect.bottom) < 0.5)) return
+      obstacles.push({ kind, rect })
+    }
+    for (const ref of refs) {
+      const page = document.querySelector('[data-page-index="' + ref.pageIndex + '"]')
+      const scope = page ?? document.querySelector('[data-test="score-surface"]') ?? document
+      const anchor = scope.querySelector('[data-note-anchor="' + ref.index + '"]')
+      if (!anchor) continue
+      pushObstacle('anchor', rectOf(anchor))
+      const rowId = anchor.getAttribute('data-note-row')
+      const ancestor = anchor.closest('[data-scroll-row]')
+      if (ancestor && (!rowId || ancestor.getAttribute('data-scroll-row') === rowId)) {
+        pushObstacle('row', rectOf(ancestor))
+      }
+      if (rowId) {
+        const markerScope = anchor.closest('[data-page-index]') ?? anchor.closest('[data-test="score-surface"]') ?? document
+        for (const marker of markerScope.querySelectorAll('[data-scroll-row="' + CSS.escape(rowId) + '"]')) {
+          pushObstacle('row', rectOf(marker))
+        }
+      }
+    }
+    let maxOverlapArea = 0
+    let minGap = Infinity
+    let hitRow = false
+    let hitAnchor = false
+    for (const obstacle of obstacles) {
+      const other = obstacle.rect
+      const horizontalOverlap = hintRect.left < other.right && hintRect.right > other.left
+      const verticalOverlap = hintRect.top < other.bottom && hintRect.bottom > other.top
+      if (horizontalOverlap && verticalOverlap) {
+        if (obstacle.kind === 'row') hitRow = true
+        else hitAnchor = true
+        maxOverlapArea = Math.max(maxOverlapArea, (Math.min(hintRect.right, other.right) - Math.max(hintRect.left, other.left))
+          * (Math.min(hintRect.bottom, other.bottom) - Math.max(hintRect.top, other.top)))
+      }
+      if (horizontalOverlap) {
+        const gap = hintRect.bottom <= other.top
+          ? other.top - hintRect.bottom
+          : hintRect.top >= other.bottom
+            ? hintRect.top - other.bottom
+            : -(Math.min(hintRect.bottom, other.bottom) - Math.max(hintRect.top, other.top))
+        minGap = Math.min(minGap, gap)
+      }
+    }
+    const header = document.querySelector('header[data-app-titlebar]')?.getBoundingClientRect()
+    const panel = document.querySelector('[data-test="practice-panel"]')?.getBoundingClientRect()
+    const unsafe = hintRect.top < (header ? header.bottom : 0) - 0.5
+      || hintRect.bottom > (panel ? panel.top : window.innerHeight) + 0.5
+      || hintRect.left < -0.5
+      || hintRect.right > window.innerWidth + 0.5
+    if (unsafe) state.unsafeCount += 1
+    if (Number.isFinite(minGap)) state.minGap = state.minGap === null ? minGap : Math.min(state.minGap, minGap)
+    if (maxOverlapArea > state.maxOverlapArea) state.maxOverlapArea = maxOverlapArea
+    if (hitRow || hitAnchor || unsafe || (Number.isFinite(minGap) && minGap < 6)) {
+      state.overlapCount += 1
+      if (state.overlapSamples.length < 10) {
+        state.overlapSamples.push({
+          reason,
+          placement: hint.getAttribute('data-placement'),
+          scale: hint.getAttribute('data-scale'),
+          hint: {
+            top: Math.round(hintRect.top * 10) / 10,
+            bottom: Math.round(hintRect.bottom * 10) / 10
+          },
+          hitRow,
+          hitAnchor,
+          unsafe,
+          minGap: Number.isFinite(minGap) ? Math.round(minGap * 10) / 10 : null,
+          obstacles: obstacles.map(item => ({
+            kind: item.kind,
+            top: Math.round(item.rect.top * 10) / 10,
+            bottom: Math.round(item.rect.bottom * 10) / 10
+          })).slice(0, 4)
+        })
+      }
+    }
+  }
+  let raf = 0
+  const frame = () => {
+    if (!state.active) return
+    sample()
+    raf = requestAnimationFrame(frame)
+  }
+  const timer = setInterval(sample, 50)
+  const observer = new MutationObserver(() => sample())
+  observer.observe(document.body, {
+    subtree: true,
+    childList: true,
+    attributes: true,
+    attributeFilter: ['data-state', 'data-reason', 'data-view', 'data-anchors', 'data-placement', 'data-scale', 'style', 'class']
+  })
+  state.stop = () => {
+    state.active = false
+    cancelAnimationFrame(raf)
+    clearInterval(timer)
+    observer.disconnect()
+  }
+  window.__hintOverlapMonitor = state
+  raf = requestAnimationFrame(frame)
+})()`)
+
+const stopHintOverlapMonitor = async () => evaluate(`(() => {
+  const state = window.__hintOverlapMonitor
+  if (!state) return null
+  state.stop()
+  delete window.__hintOverlapMonitor
+  return {
+    label: state.label,
+    visibleSamples: state.visibleSamples,
+    overlapCount: state.overlapCount,
+    unsafeCount: state.unsafeCount,
+    maxOverlapArea: Math.round(state.maxOverlapArea * 10) / 10,
+    minGap: state.minGap === null ? null : Math.round(state.minGap * 10) / 10,
+    states: state.states,
+    overlapSamples: state.overlapSamples
+  }
+})()`)
+
 let report
 const started = Date.now()
 
@@ -1805,6 +1962,7 @@ try {
     practiceReady.length > 0 && !practiceStartDialogs.input && !practiceStartDialogs.sound,
     `${practiceReady} / 输入框 ${practiceStartDialogs.input}`
   )
+  await startHintOverlapMonitor('image-hint-lifecycle')
 
   // 第一个目标通常就在视口中央，不一定需要滚动；等平滑滚动落定后记下起点。
   await sleep(700)
@@ -1926,14 +2084,14 @@ try {
     return state
   }, 6_000, 'image practice hint')
   check(
-    '原图视图空闲提示显示放大的回退',
+    '原图视图空闲提示显示紧凑回退',
     imageHint.view === 'image'
     && imageHint.reason === 'idle'
     && imageHint.fallback === true
     && imageHint.targets > 0
     && imageHint.wrongs === 0
-    && imageHint.width >= 240
-    && imageHint.height >= 70
+    && imageHint.width >= 210
+    && imageHint.height >= 55
     && imageHint.targetFontSize !== null
     && imageHint.targetFontSize >= 14
     && imageHint.overflow === false,
@@ -2002,6 +2160,39 @@ try {
       : `${imageHintTopRow.placement} 提示 ${imageHintTopRow.hintTop}–${imageHintTopRow.hintBottom} / 行 ${imageHintTopRow.rowTop}–${imageHintTopRow.rowBottom}`
   )
   await screenshot('practice-hint-image.png')
+
+  await send('Emulation.setDeviceMetricsOverride', {
+    width: 1280, height: 800, deviceScaleFactor: 1, mobile: false
+  })
+  await sleep(550)
+  const desktopImageHintPlacement = await imageHintPlacement()
+  check(
+    '原图桌面宽度下提示仍不遮挡当前行',
+    desktopImageHintPlacement !== null
+    && desktopImageHintPlacement.placement !== 'overlap'
+    && desktopImageHintPlacement.intersects === false
+    && desktopImageHintPlacement.insideSafe === true,
+    desktopImageHintPlacement === null
+      ? '没有提示'
+      : `${desktopImageHintPlacement.placement} 提示 ${desktopImageHintPlacement.hintTop}–${desktopImageHintPlacement.hintBottom} / 行 ${desktopImageHintPlacement.rowTop}–${desktopImageHintPlacement.rowBottom}`
+  )
+  await screenshot('practice-hint-image-desktop.png')
+  const imageHintMonitor = await stopHintOverlapMonitor()
+  const imageHintStates = Object.keys(imageHintMonitor?.states ?? {})
+  check(
+    '原图提示生命周期逐帧采样均不遮挡当前行与目标锚点',
+    imageHintMonitor !== null
+    && imageHintMonitor.visibleSamples >= 20
+    && imageHintMonitor.overlapCount === 0
+    && imageHintMonitor.unsafeCount === 0
+    && imageHintMonitor.maxOverlapArea === 0
+    && imageHintMonitor.minGap !== null
+    && imageHintMonitor.minGap >= 6
+    && imageHintStates.some(state => state.startsWith('idle:')),
+    imageHintMonitor === null
+      ? '没有采样'
+      : `可见样本=${imageHintMonitor.visibleSamples} 重叠=${imageHintMonitor.overlapCount} 越界=${imageHintMonitor.unsafeCount} 最小间距=${imageHintMonitor.minGap}px 最大重叠面积=${imageHintMonitor.maxOverlapArea} 状态=${imageHintStates.join(',')}${imageHintMonitor.overlapSamples.length > 0 ? ` 首个=${JSON.stringify(imageHintMonitor.overlapSamples[0])}` : ''}`
+  )
 
   await click('[data-test="transport-stop"]')
   await waitFor(() => evaluate('!document.querySelector(\'[data-test="practice-panel"]\')'), 10_000, 'practice stopped')

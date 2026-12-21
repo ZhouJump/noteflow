@@ -4,6 +4,20 @@
 /* 克制的拟物化：直角卡片与工具栏，纸张本身提供层次。 */
 :root {
   --ui-radius: 0;
+  /* Practice hint palette: light defaults; dark overrides below follow Nuxt UI's .dark class. */
+  --nf-hint-target: #b45309;
+  --nf-hint-wrong: #dc2626;
+  --nf-hint-staff-ink: #1c1917;
+  --nf-hint-reference-ink: #334155;
+  --nf-hint-reference-line: #64748b;
+}
+
+.dark {
+  --nf-hint-target: #fbbf24;
+  --nf-hint-wrong: #f87171;
+  --nf-hint-staff-ink: #e7e5e4;
+  --nf-hint-reference-ink: #f1f5f9;
+  --nf-hint-reference-line: #94a3b8;
 }
 
 @theme static {

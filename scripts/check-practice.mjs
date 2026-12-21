@@ -373,6 +373,240 @@ const check = (label, ok, detail = '') => {
   return ok
 }
 
+function parseCssColorToLinear(value) {
+  const text = String(value ?? '').trim().toLowerCase()
+  const rgb = /^rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)/.exec(text)
+  if (rgb) {
+    const linear = (channel) => {
+      const v = Math.min(1, Math.max(0, Number(channel) / 255))
+      return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4
+    }
+    return [linear(rgb[1]), linear(rgb[2]), linear(rgb[3])]
+  }
+  const oklch = /^oklch\(\s*([\d.]+)(%?)\s+([\d.]+)\s+([\d.]+)/.exec(text)
+  if (oklch) {
+    let lightness = Number(oklch[1])
+    if (oklch[2] === '%') lightness /= 100
+    const chroma = Number(oklch[3])
+    const hue = Number(oklch[4]) * Math.PI / 180
+    const a = chroma * Math.cos(hue)
+    const b = chroma * Math.sin(hue)
+    const l_ = lightness + 0.3963377774 * a + 0.2158037573 * b
+    const m_ = lightness - 0.1055613458 * a - 0.0638541728 * b
+    const s_ = lightness - 0.0894841775 * a - 1.2914855480 * b
+    const l = l_ ** 3
+    const m = m_ ** 3
+    const s = s_ ** 3
+    return [
+      4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
+      -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
+      -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s
+    ].map(channel => Math.min(1, Math.max(0, channel)))
+  }
+  const hex = /^#([0-9a-f]{3}|[0-9a-f]{6})$/.exec(text)
+  if (hex) {
+    const raw = hex[1].length === 3 ? hex[1].split('').map(char => char + char).join('') : hex[1]
+    const linear = (channel) => {
+      const v = Number.parseInt(channel, 16) / 255
+      return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4
+    }
+    return [linear(raw.slice(0, 2)), linear(raw.slice(2, 4)), linear(raw.slice(4, 6))]
+  }
+  return null
+}
+
+function colorContrast(first, second) {
+  const a = parseCssColorToLinear(first)
+  const b = parseCssColorToLinear(second)
+  if (a === null || b === null) return null
+  const lumA = 0.2126 * a[0] + 0.7152 * a[1] + 0.0722 * a[2]
+  const lumB = 0.2126 * b[0] + 0.7152 * b[1] + 0.0722 * b[2]
+  const high = Math.max(lumA, lumB)
+  const low = Math.min(lumA, lumB)
+  return (high + 0.05) / (low + 0.05)
+}
+
+function formatContrast(first, second) {
+  const ratio = colorContrast(first, second)
+  return ratio === null ? 'n/a' : ratio.toFixed(2)
+}
+
+const startHintOverlapMonitor = async label => evaluate(`(() => {
+  if (window.__hintOverlapMonitor) window.__hintOverlapMonitor.stop()
+  const state = {
+    label: ${JSON.stringify(label)},
+    active: true,
+    startedAt: performance.now(),
+    sampleCount: 0,
+    visibleSamples: 0,
+    overlapCount: 0,
+    unsafeCount: 0,
+    maxOverlapArea: 0,
+    minGap: null,
+    states: {},
+    scales: {},
+    overlapSamples: []
+  }
+  const rectOf = el => {
+    const r = el.getBoundingClientRect()
+    return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height }
+  }
+  const sample = () => {
+    if (!state.active) return
+    const hint = document.querySelector('[data-test="practice-hint"]')
+    if (!hint) return
+    const hintRect = rectOf(hint)
+    if (hintRect.width <= 0 || hintRect.height <= 0) return
+    state.sampleCount += 1
+    state.visibleSamples += 1
+    const reason = hint.getAttribute('data-reason') ?? ''
+    const staff = hint.querySelector('[data-test="practice-hint-staff"]')
+    const staffState = staff?.getAttribute('data-state') ?? 'fallback'
+    const stateKey = reason + ':' + staffState
+    state.states[stateKey] = (state.states[stateKey] ?? 0) + 1
+    const scale = hint.getAttribute('data-scale') ?? ''
+    state.scales[scale] = (state.scales[scale] ?? 0) + 1
+    const refsText = hint.getAttribute('data-anchors') ?? ''
+    const refs = refsText.split(',').map(part => {
+      const [pageIndex, index] = part.split(':').map(Number)
+      return { pageIndex, index }
+    }).filter(ref => Number.isFinite(ref.pageIndex) && Number.isFinite(ref.index))
+    const obstacles = []
+    const pushObstacle = (kind, rect) => {
+      if (rect.width === 0 && rect.height === 0) return
+      if (obstacles.some(existing => existing.kind === kind
+        && Math.abs(existing.rect.left - rect.left) < 0.5
+        && Math.abs(existing.rect.top - rect.top) < 0.5
+        && Math.abs(existing.rect.right - rect.right) < 0.5
+        && Math.abs(existing.rect.bottom - rect.bottom) < 0.5)) return
+      obstacles.push({ kind, rect })
+    }
+    for (const ref of refs) {
+      const page = document.querySelector('[data-page-index="' + ref.pageIndex + '"]')
+      const scope = page ?? document.querySelector('[data-test="score-surface"]') ?? document
+      const anchor = scope.querySelector('[data-note-anchor="' + ref.index + '"]')
+      if (!anchor) continue
+      pushObstacle('anchor', rectOf(anchor))
+      const rowId = anchor.getAttribute('data-note-row')
+      const ancestor = anchor.closest('[data-scroll-row]')
+      if (ancestor && (!rowId || ancestor.getAttribute('data-scroll-row') === rowId)) {
+        pushObstacle('row', rectOf(ancestor))
+      }
+      if (rowId) {
+        const markerScope = anchor.closest('[data-page-index]') ?? anchor.closest('[data-test="score-surface"]') ?? document
+        for (const marker of markerScope.querySelectorAll('[data-scroll-row="' + CSS.escape(rowId) + '"]')) {
+          pushObstacle('row', rectOf(marker))
+        }
+      }
+    }
+    let maxOverlapArea = 0
+    let minGap = Infinity
+    let hitRow = false
+    let hitAnchor = false
+    for (const obstacle of obstacles) {
+      const other = obstacle.rect
+      const horizontalOverlap = hintRect.left < other.right && hintRect.right > other.left
+      const verticalOverlap = hintRect.top < other.bottom && hintRect.bottom > other.top
+      if (horizontalOverlap && verticalOverlap) {
+        if (obstacle.kind === 'row') hitRow = true
+        else hitAnchor = true
+        const area = (Math.min(hintRect.right, other.right) - Math.max(hintRect.left, other.left))
+          * (Math.min(hintRect.bottom, other.bottom) - Math.max(hintRect.top, other.top))
+        maxOverlapArea = Math.max(maxOverlapArea, area)
+      }
+      if (horizontalOverlap) {
+        const gap = hintRect.bottom <= other.top
+          ? other.top - hintRect.bottom
+          : hintRect.top >= other.bottom
+            ? hintRect.top - other.bottom
+            : -(Math.min(hintRect.bottom, other.bottom) - Math.max(hintRect.top, other.top))
+        minGap = Math.min(minGap, gap)
+      }
+    }
+    const header = document.querySelector('header[data-app-titlebar]')?.getBoundingClientRect()
+    const panel = document.querySelector('[data-test="practice-panel"]')?.getBoundingClientRect()
+    const safeTop = header ? header.bottom : 0
+    const panelTop = panel ? panel.top : window.innerHeight
+    const unsafe = hintRect.top < safeTop - 0.5
+      || hintRect.bottom > panelTop + 0.5
+      || hintRect.left < -0.5
+      || hintRect.right > window.innerWidth + 0.5
+    if (unsafe) state.unsafeCount += 1
+    if (Number.isFinite(minGap)) {
+      state.minGap = state.minGap === null ? minGap : Math.min(state.minGap, minGap)
+    }
+    if (maxOverlapArea > state.maxOverlapArea) state.maxOverlapArea = maxOverlapArea
+    if (hitRow || hitAnchor || unsafe || (Number.isFinite(minGap) && minGap < 6)) {
+      state.overlapCount += 1
+      if (state.overlapSamples.length < 10) {
+        state.overlapSamples.push({
+          at: Math.round(performance.now() - state.startedAt),
+          reason,
+          staffState,
+          scale,
+          placement: hint.getAttribute('data-placement'),
+          hint: {
+            top: Math.round(hintRect.top * 10) / 10,
+            bottom: Math.round(hintRect.bottom * 10) / 10,
+            left: Math.round(hintRect.left * 10) / 10,
+            right: Math.round(hintRect.right * 10) / 10
+          },
+          hitRow,
+          hitAnchor,
+          unsafe,
+          minGap: Number.isFinite(minGap) ? Math.round(minGap * 10) / 10 : null,
+          obstacles: obstacles.map(obstacle => ({
+            kind: obstacle.kind,
+            top: Math.round(obstacle.rect.top * 10) / 10,
+            bottom: Math.round(obstacle.rect.bottom * 10) / 10
+          })).slice(0, 4)
+        })
+      }
+    }
+  }
+  let raf = 0
+  const frame = () => {
+    if (!state.active) return
+    sample()
+    raf = requestAnimationFrame(frame)
+  }
+  const timer = setInterval(sample, 50)
+  const observer = new MutationObserver(() => sample())
+  observer.observe(document.body, {
+    subtree: true,
+    childList: true,
+    attributes: true,
+    attributeFilter: ['data-state', 'data-reason', 'data-view', 'data-anchors', 'data-placement', 'data-scale', 'style', 'class']
+  })
+  state.stop = () => {
+    state.active = false
+    cancelAnimationFrame(raf)
+    clearInterval(timer)
+    observer.disconnect()
+  }
+  window.__hintOverlapMonitor = state
+  raf = requestAnimationFrame(frame)
+})()`)
+
+const stopHintOverlapMonitor = async () => evaluate(`(() => {
+  const state = window.__hintOverlapMonitor
+  if (!state) return null
+  state.stop()
+  delete window.__hintOverlapMonitor
+  return {
+    label: state.label,
+    sampleCount: state.sampleCount,
+    visibleSamples: state.visibleSamples,
+    overlapCount: state.overlapCount,
+    unsafeCount: state.unsafeCount,
+    maxOverlapArea: Math.round(state.maxOverlapArea * 10) / 10,
+    minGap: state.minGap === null ? null : Math.round(state.minGap * 10) / 10,
+    states: state.states,
+    scales: state.scales,
+    overlapSamples: state.overlapSamples
+  }
+})()`)
+
 let report
 const started = Date.now()
 
@@ -761,6 +995,7 @@ try {
       })
     }, 50)
   })()`)
+  await startHintOverlapMonitor('practice-hint-lifecycle')
   await click('[data-test="input-midi"]')
   await waitFor(async () => {
     const status = await text('[data-test="practice-status"]')
@@ -837,10 +1072,10 @@ try {
       const rowId = anchor.getAttribute('data-note-row')
       const ancestor = anchor.closest('[data-scroll-row]')
       let markers = []
-      if (ancestor && (!rowId || ancestor.getAttribute('data-scroll-row') === rowId)) markers = [ancestor]
-      else if (rowId) {
+      if (ancestor) markers.push(ancestor)
+      if (rowId) {
         const markerScope = anchor.closest('[data-page-index]') ?? anchor.closest('[data-test="score-surface"]') ?? document
-        markers = [...markerScope.querySelectorAll('[data-scroll-row="' + CSS.escape(rowId) + '"]')]
+        markers.push(...markerScope.querySelectorAll('[data-scroll-row="' + CSS.escape(rowId) + '"]'))
       }
       if (markers.length === 0) markers = [anchor]
       for (const marker of markers) {
@@ -870,6 +1105,112 @@ try {
         && hintRect.bottom <= (panel?.top ?? window.innerHeight)
         && hintRect.left >= 0
         && hintRect.right <= window.innerWidth
+    }
+  })()`)
+
+  const setColorScheme = async (scheme) => {
+    await send('Emulation.setEmulatedMedia', {
+      features: [{ name: 'prefers-color-scheme', value: scheme }]
+    })
+    await waitFor(
+      () => evaluate(`document.documentElement.classList.contains('${scheme}')`),
+      5_000,
+      `color scheme ${scheme}`
+    )
+    await sleep(220)
+  }
+
+  const collectStaffHintTheme = async () => evaluate(`(() => {
+    const hint = document.querySelector('[data-test="practice-hint"]')
+    const card = hint?.querySelector('[data-test="practice-hint-card"]')
+    const probe = document.createElement('span')
+    probe.style.color = 'var(--ui-bg)'
+    document.body.appendChild(probe)
+    const themeBg = getComputedStyle(probe).color
+    probe.remove()
+    const svg = hint?.querySelector('[data-test="practice-hint-staff"] svg')
+    const staffLine = svg?.querySelector('g.staff > path')
+    const clefUse = svg?.querySelector('g.clef use')
+    const target = svg?.querySelector('[data-test="practice-hint-target"]')
+    const wrong = svg?.querySelector('[data-test="practice-hint-wrong"]')
+    const markers = [...(hint?.querySelectorAll('[data-test="practice-hint-c"], [data-test="practice-hint-g"]') ?? [])]
+      .map(el => {
+        const rects = [...el.querySelectorAll('rect')]
+        const label = el.querySelector('text')
+        const connector = el.querySelector('[data-test="practice-hint-connector"]')
+        const endpoint = el.querySelector('circle')
+        const groupStyle = getComputedStyle(el)
+        const labelStyle = label ? getComputedStyle(label) : null
+        return {
+          label: el.getAttribute('data-label'),
+          rectCount: rects.length,
+          rectPaintCount: rects.filter(rect => {
+            const style = getComputedStyle(rect)
+            return style.fill !== 'none' && style.fill !== 'rgba(0, 0, 0, 0)' || style.stroke !== 'none'
+          }).length,
+          labelFill: labelStyle ? labelStyle.fill : null,
+          labelStroke: labelStyle ? labelStyle.stroke : null,
+          labelBoxShadow: labelStyle ? labelStyle.boxShadow : null,
+          labelOutlineStyle: labelStyle ? labelStyle.outlineStyle : null,
+          groupStroke: groupStyle.stroke,
+          groupBoxShadow: groupStyle.boxShadow,
+          groupOutlineStyle: groupStyle.outlineStyle,
+          connectorStroke: connector ? getComputedStyle(connector).stroke : null,
+          connectorDash: connector ? getComputedStyle(connector).strokeDasharray : null,
+          connectorDashAttr: connector?.getAttribute('stroke-dasharray') ?? null,
+          endpointFill: endpoint ? getComputedStyle(endpoint).fill : null,
+          endpointStroke: endpoint ? getComputedStyle(endpoint).stroke : null
+        }
+      })
+    return {
+      htmlClass: document.documentElement.className,
+      themeBg,
+      cardBg: card ? getComputedStyle(card).backgroundColor : null,
+      staffInk: staffLine ? getComputedStyle(staffLine).stroke : null,
+      clefFill: clefUse ? getComputedStyle(clefUse).fill : null,
+      targetFill: target ? getComputedStyle(target).fill : null,
+      wrongFill: wrong ? getComputedStyle(wrong).fill : null,
+      markers
+    }
+  })()`)
+
+  const collectJianpuHintTheme = async () => evaluate(`(() => {
+    const hint = document.querySelector('[data-test="practice-hint"]')
+    const card = hint?.querySelector('[data-test="practice-hint-card"]')
+    const probe = document.createElement('span')
+    probe.style.color = 'var(--ui-bg)'
+    document.body.appendChild(probe)
+    const themeBg = getComputedStyle(probe).color
+    probe.remove()
+    const styleInfo = el => {
+      if (!el) return null
+      const style = getComputedStyle(el)
+      return {
+        color: style.color,
+        backgroundColor: style.backgroundColor,
+        borderTopWidth: style.borderTopWidth,
+        borderTopStyle: style.borderTopStyle,
+        boxShadow: style.boxShadow,
+        outlineStyle: style.outlineStyle
+      }
+    }
+    const markers = [...(hint?.querySelectorAll('[data-test="practice-hint-c"], [data-test="practice-hint-g"]') ?? [])]
+      .map(el => {
+        const style = styleInfo(el)
+        return {
+          test: el.getAttribute('data-test'),
+          text: (el.textContent ?? '').trim(),
+          ...style
+        }
+      })
+    return {
+      htmlClass: document.documentElement.className,
+      themeBg,
+      cardBg: card ? getComputedStyle(card).backgroundColor : null,
+      cell: styleInfo(hint?.querySelector('[data-test="practice-hint-cell"]')),
+      markers,
+      target: styleInfo(hint?.querySelector('[data-test="practice-hint-jianpu"] [data-test="practice-hint-target"]')),
+      wrong: styleInfo(hint?.querySelector('[data-test="practice-hint-jianpu"] [data-test="practice-hint-wrong"]'))
     }
   })()`)
 
@@ -911,6 +1252,15 @@ try {
         G4: topLine + lineSpacing * 3,
         C4: topLine + lineSpacing * 5
       }
+      const noteCenterX = el => {
+        const use = el.querySelector('.notehead use')
+        if (use) {
+          const r = use.getBoundingClientRect()
+          return Math.round(((r.left + r.right) / 2) * 100) / 100
+        }
+        const r = el.getBoundingClientRect()
+        return Math.round(((r.left + r.right) / 2) * 100) / 100
+      }
       const markers = [...hint.querySelectorAll('[data-test="practice-hint-c"], [data-test="practice-hint-g"]')]
         .map(el => {
           const rect = el.getBoundingClientRect()
@@ -947,30 +1297,49 @@ try {
             connectorEndX
           }
         })
+      const svgRect = svg.getBoundingClientRect()
+      const staffLeft = staffRows.length > 0
+        ? Math.min(...staffRows.map(row => row.startX))
+        : null
+      const contentLeft = Math.min(
+        ...markers.map(marker => marker.left),
+        ...(staffLeft === null ? [] : [staffLeft])
+      )
+      const targetEls = [...hint.querySelectorAll('[data-test="practice-hint-target"]')]
+      const staffContainer = hint.querySelector('[data-test="practice-hint-staff"]')
       return {
         reason: hint.getAttribute('data-reason'),
         view: hint.getAttribute('data-view'),
-        staff: Boolean(hint.querySelector('[data-test="practice-hint-staff"]')),
+        staff: Boolean(staffContainer),
         fallback: Boolean(hint.querySelector('[data-test="practice-hint-staff-fallback"]')),
         svg: true,
         system: Boolean(svg.querySelector('g.system')),
         clef: Boolean(svg.querySelector('[class*="clef"]')),
+        clefAttr: staffContainer?.getAttribute('data-clef') ?? null,
+        svgClefAttr: svg.getAttribute('data-clef'),
+        meterSig: Boolean(svg.querySelector('.meterSig, [class*="meterSig"]')),
         ledger: Boolean(svg.querySelector('[class*="ledgerLines"]')),
         handDrawnEllipses: svg.querySelectorAll('ellipse').length,
         strayLabel: Boolean(svg.querySelector('g.label')),
         targetFills: svgTargets.map(el => getComputedStyle(el).fill),
+        targetXs: targetEls.map(noteCenterX),
         c: hint.querySelectorAll('[data-test="practice-hint-c"]').length,
         g: hint.querySelectorAll('[data-test="practice-hint-g"]').length,
-        targets: [...hint.querySelectorAll('[data-test="practice-hint-target"]')]
+        targets: targetEls
           .map(el => Number(el.getAttribute('data-midi'))).sort((a, b) => a - b),
         wrongs: hint.querySelectorAll('[data-test="practice-hint-wrong"]').length,
         width: Math.round(hintRect.width),
         height: Math.round(hintRect.height),
-        svgWidth: Math.round(svg.getBoundingClientRect().width),
-        svgHeight: Math.round(svg.getBoundingClientRect().height),
+        svgWidth: Math.round(svgRect.width),
+        svgHeight: Math.round(svgRect.height),
+        svgLeft: Math.round(svgRect.left * 100) / 100,
+        contentLeftOffset: Math.round((contentLeft - svgRect.left) * 100) / 100,
+        staffLeftOffset: staffLeft === null
+          ? null
+          : Math.round((staffLeft - svgRect.left) * 100) / 100,
         columnWidth: columnRect ? Math.round(columnRect.width) : null,
         staffLineCount: staffLines.length,
-        staffStartX: staffRows.length > 0 ? staffRows[0].startX : null,
+        staffStartX: staffLeft,
         lineSpacing: Math.round(lineSpacing * 100) / 100,
         expectedY,
         markers
@@ -987,28 +1356,100 @@ try {
     && idleHint.svg === true
     && idleHint.system === true
     && idleHint.clef === true
+    && idleHint.clefAttr === 'treble'
+    && idleHint.svgClefAttr === 'treble'
+    && idleHint.meterSig === false
     && idleHint.ledger === true
     && idleHint.handDrawnEllipses === 0
     && idleHint.strayLabel === false
     && idleHint.targetFills.length === 2
     && idleHint.targetFills.every(color => color === 'rgb(180, 83, 9)' || color === '#b45309')
+    && idleHint.targetXs.length === 2
+    && new Set(idleHint.targetXs).size === 1
     && idleHint.c === 2
     && idleHint.g === 2
     && idleHint.targets.join(',') === '60,72'
     && idleHint.wrongs === 0
-    && idleHint.width >= 330
+    && idleHint.width >= 270
+    && idleHint.width <= 320
     && idleHint.height >= 120
-    && idleHint.svgWidth >= 300
-    && idleHint.svgWidth <= 380
-    && idleHint.svgHeight >= 110
+    && idleHint.height <= 240
+    && idleHint.svgWidth >= 250
+    && idleHint.svgWidth <= 320
+    && idleHint.svgHeight >= 100
+    && idleHint.svgHeight <= 230
     && idleHint.columnWidth !== null
     && idleHint.columnWidth <= 48
     && idleHint.staffLineCount === 5
     && idleHint.markers.length === 4
     && idleHint.markers.map(entry => entry.label).join(',') === 'G5,C5,G4,C4'
-    && new Set(idleHint.markers.map(entry => entry.left)).size <= 1
+    && Math.max(...idleHint.markers.map(entry => entry.left))
+    - Math.min(...idleHint.markers.map(entry => entry.left)) <= 4
     && idleHint.markers.every((entry, index) => index === 0 || entry.top > idleHint.markers[index - 1].top),
-    `${idleHint.reason}/${idleHint.view} ${idleHint.width}x${idleHint.height} svg=${idleHint.svgWidth}x${idleHint.svgHeight} clef=${idleHint.clef} ledger=${idleHint.ledger} fills=${idleHint.targetFills.join(',')} 列宽=${idleHint.columnWidth}`
+    `${idleHint.reason}/${idleHint.view} ${idleHint.width}x${idleHint.height} svg=${idleHint.svgWidth}x${idleHint.svgHeight} clef=${idleHint.clefAttr}/${idleHint.svgClefAttr} meter=${idleHint.meterSig} ledger=${idleHint.ledger} fills=${idleHint.targetFills.join(',')} 列宽=${idleHint.columnWidth}`
+  )
+  check(
+    '五线谱提示无拍号并裁掉左侧空白，内容贴近 SVG 左缘',
+    idleHint.meterSig === false
+    && idleHint.contentLeftOffset >= 0
+    && idleHint.contentLeftOffset <= 12
+    && idleHint.contentLeftOffset <= idleHint.svgWidth * 0.1
+    && idleHint.staffLeftOffset !== null
+    && idleHint.staffLeftOffset >= idleHint.contentLeftOffset
+    && idleHint.staffLeftOffset <= idleHint.svgWidth * 0.25,
+    `左缘内容=${idleHint.contentLeftOffset}px / SVG宽=${idleHint.svgWidth}px 谱表起点=${idleHint.staffLeftOffset}px 顶栏左=${idleHint.svgLeft}`
+  )
+  const staffThemeLight = await collectStaffHintTheme()
+  await setColorScheme('dark')
+  const staffThemeDark = await collectStaffHintTheme()
+  await screenshot('practice-hint-staff-idle-dark.png')
+  await setColorScheme('light')
+  const staffThemeRestored = await collectStaffHintTheme()
+  const staffMarkersBorderless = [staffThemeLight, staffThemeDark].every(theme =>
+    theme.markers.length === 4
+    && theme.markers.every(marker => marker.rectCount === 0
+      && marker.rectPaintCount === 0
+      && marker.labelStroke === 'none'
+      && marker.labelBoxShadow === 'none'
+      && marker.labelOutlineStyle === 'none'
+      && marker.groupStroke === 'none'
+      && marker.groupBoxShadow === 'none'
+      && marker.groupOutlineStyle === 'none'
+      && marker.connectorDash === 'none'
+      && marker.connectorDashAttr === null
+      && marker.endpointStroke === 'none'))
+  check(
+    '五线谱 C/G 标记为无边框无底色纯文字且连接线为实线',
+    staffMarkersBorderless,
+    `light rects=${staffThemeLight.markers.map(marker => marker.rectCount).join(',')} labelStroke=${staffThemeLight.markers[0]?.labelStroke} dash=${staffThemeLight.markers[0]?.connectorDash} endpoint=${staffThemeLight.markers[0]?.endpointStroke}`
+  )
+  const staffLightMarker = staffThemeLight.markers[0] ?? {}
+  const staffDarkMarker = staffThemeDark.markers[0] ?? {}
+  const staffThemeContrastOk = [staffThemeLight, staffThemeDark].every(theme =>
+    theme.markers.every(marker => (colorContrast(marker.labelFill, theme.themeBg) ?? 0) >= 4.5
+      && (colorContrast(marker.connectorStroke, theme.themeBg) ?? 0) >= 3
+      && (colorContrast(marker.endpointFill, theme.themeBg) ?? 0) >= 3)
+    && (colorContrast(theme.staffInk, theme.themeBg) ?? 0) >= 4.5
+    && (colorContrast(theme.clefFill, theme.themeBg) ?? 0) >= 4.5
+    && (colorContrast(theme.targetFill, theme.themeBg) ?? 0) >= 3)
+  check(
+    '五线谱提示 C/G 标记与谱面墨色在浅色/深色主题下自适应且对比清晰',
+    staffThemeLight.htmlClass.includes('light')
+    && staffThemeDark.htmlClass.includes('dark')
+    && staffThemeRestored.htmlClass.includes('light')
+    && staffLightMarker.labelFill !== staffDarkMarker.labelFill
+    && staffLightMarker.connectorStroke !== staffDarkMarker.connectorStroke
+    && staffLightMarker.endpointFill !== staffDarkMarker.endpointFill
+    && staffThemeLight.staffInk !== staffThemeDark.staffInk
+    && staffThemeLight.clefFill !== staffThemeDark.clefFill
+    && staffThemeLight.targetFill !== staffThemeDark.targetFill
+    && staffThemeRestored.markers[0]?.labelFill === staffLightMarker.labelFill
+    && staffThemeRestored.markers[0]?.connectorStroke === staffLightMarker.connectorStroke
+    && staffThemeRestored.markers[0]?.endpointFill === staffLightMarker.endpointFill
+    && staffThemeRestored.staffInk === staffThemeLight.staffInk
+    && staffThemeRestored.targetFill === staffThemeLight.targetFill
+    && staffThemeContrastOk,
+    `light ink=${staffLightMarker.labelFill} line=${staffLightMarker.connectorStroke} staff=${staffThemeLight.staffInk} target=${staffThemeLight.targetFill} bg=${staffThemeLight.themeBg}；dark ink=${staffDarkMarker.labelFill} line=${staffDarkMarker.connectorStroke} staff=${staffThemeDark.staffInk} target=${staffThemeDark.targetFill} bg=${staffThemeDark.themeBg}；对比 light ${formatContrast(staffLightMarker.labelFill, staffThemeLight.themeBg)}/${formatContrast(staffLightMarker.connectorStroke, staffThemeLight.themeBg)}/${formatContrast(staffThemeLight.staffInk, staffThemeLight.themeBg)} dark ${formatContrast(staffDarkMarker.labelFill, staffThemeDark.themeBg)}/${formatContrast(staffDarkMarker.connectorStroke, staffThemeDark.themeBg)}/${formatContrast(staffThemeDark.staffInk, staffThemeDark.themeBg)}`
   )
   check(
     '五线谱 C/G 标记对齐真实谱线/间/加线并由连接线指向谱表',
@@ -1040,6 +1481,114 @@ try {
       : `提示 top=${Math.round(idlePlacement.hint.top)}–${Math.round(idlePlacement.hint.bottom)} / 行 ${idlePlacement.row === null ? '无' : `${Math.round(idlePlacement.row.top)}–${Math.round(idlePlacement.row.bottom)}`} / 顶栏底 ${Math.round(idlePlacement.headerBottom)} / 面板顶 ${Math.round(idlePlacement.panelTop)}`
   )
   await screenshot('practice-hint-staff-idle.png')
+
+  // Short viewport: hint must scale/scroll to fit without covering the row.
+  await send('Emulation.setDeviceMetricsOverride', {
+    width: 390, height: 600, deviceScaleFactor: 1, mobile: true
+  })
+  await sleep(550)
+  const staffShort600 = await hintPlacement([0, 4])
+  const staffShort600Meta = await evaluate(`(() => {
+    const hint = document.querySelector('[data-test="practice-hint"]')
+    return {
+      scale: Number(hint?.getAttribute('data-scale') ?? 1),
+      placement: hint?.getAttribute('data-placement') ?? null
+    }
+  })()`)
+  check(
+    '短屏 390x600 下五线谱提示仍不遮挡当前行',
+    staffShort600 !== null
+    && staffShort600.intersects === false
+    && staffShort600.insideSafe === true
+    && staffShort600Meta.scale > 0.5,
+    staffShort600 === null
+      ? '没有提示'
+      : `scale=${staffShort600Meta.scale} ${staffShort600Meta.placement} top=${Math.round(staffShort600.hint.top)}–${Math.round(staffShort600.hint.bottom)} / 行 ${staffShort600.row === null ? '无' : `${Math.round(staffShort600.row.top)}–${Math.round(staffShort600.row.bottom)}`}`
+  )
+  await screenshot('practice-hint-staff-short.png')
+  await send('Emulation.setDeviceMetricsOverride', {
+    width: 390, height: 480, deviceScaleFactor: 1, mobile: true
+  })
+  await sleep(550)
+  const staffShort480 = await hintPlacement([0, 4])
+  const staffShort480Meta = await evaluate(`(() => {
+    const hint = document.querySelector('[data-test="practice-hint"]')
+    return {
+      scale: Number(hint?.getAttribute('data-scale') ?? 1),
+      placement: hint?.getAttribute('data-placement') ?? null
+    }
+  })()`)
+  check(
+    '短屏 390x480 下五线谱提示缩放/滚动后仍不遮挡当前行',
+    staffShort480 !== null
+    && staffShort480.intersects === false
+    && staffShort480.insideSafe === true
+    && staffShort480Meta.scale > 0.5,
+    staffShort480 === null
+      ? '没有提示'
+      : `scale=${staffShort480Meta.scale} ${staffShort480Meta.placement} top=${Math.round(staffShort480.hint.top)}–${Math.round(staffShort480.hint.bottom)} / 行 ${staffShort480.row === null ? '无' : `${Math.round(staffShort480.row.top)}–${Math.round(staffShort480.row.bottom)}`}`
+  )
+  await screenshot('practice-hint-staff-short-480.png')
+  await send('Emulation.setDeviceMetricsOverride', {
+    width: 390, height: 844, deviceScaleFactor: 1, mobile: true
+  })
+  await sleep(550)
+
+  // Tall row band: inject a temporary tall row marker inside the same scope
+  // and make sure the hint still avoids both the tall band and anchors.
+  const tallProbe = await evaluate(`(() => {
+    const anchor = document.querySelector('[data-note-anchor="0"]')
+    if (!anchor) return null
+    const markerScope = anchor.closest('[data-page-index]')
+      ?? anchor.closest('[data-test="score-surface"]')
+      ?? document
+    const rowId = anchor.getAttribute('data-note-row')
+    if (!rowId) return null
+    const headerBottom = document.querySelector('header[data-app-titlebar]')?.getBoundingClientRect().bottom ?? 48
+    const panelTop = document.querySelector('[data-test="practice-panel"]')?.getBoundingClientRect().top ?? window.innerHeight
+    const safeTop = headerBottom + 8
+    const safeHeight = Math.max(200, panelTop - 8 - safeTop)
+    const height = Math.min(560, Math.max(300, Math.round(safeHeight - 160)))
+    const savedScroll = window.scrollY
+    const probe = document.createElement('div')
+    probe.setAttribute('data-test', 'tall-row-probe')
+    probe.setAttribute('data-scroll-row', rowId)
+    probe.style.cssText = 'position:fixed;left:0;right:0;pointer-events:none;visibility:hidden;z-index:0;'
+      + 'top:' + safeTop + 'px;height:' + height + 'px'
+    markerScope.appendChild(probe)
+    window.dispatchEvent(new Event('resize'))
+    return { rowId, height, safeTop, savedScroll }
+  })()`)
+  await sleep(550)
+  const tallProbePlacement = await hintPlacement([0, 4])
+  const tallProbeMeta = await evaluate(`(() => {
+    const hint = document.querySelector('[data-test="practice-hint"]')
+    const probe = document.querySelector('[data-test="tall-row-probe"]')
+    const pr = probe?.getBoundingClientRect()
+    return {
+      scale: Number(hint?.getAttribute('data-scale') ?? 1),
+      placement: hint?.getAttribute('data-placement') ?? null,
+      probe: pr ? { top: Math.round(pr.top), bottom: Math.round(pr.bottom) } : null
+    }
+  })()`)
+  check(
+    '高行带场景下提示避开高行与目标锚点',
+    tallProbe !== null
+    && tallProbePlacement !== null
+    && tallProbePlacement.intersects === false
+    && tallProbePlacement.insideSafe === true
+    && tallProbeMeta.scale > 0.5,
+    tallProbe === null || tallProbePlacement === null
+      ? '没有探测行或提示'
+      : `probe=${tallProbeMeta.probe?.top}–${tallProbeMeta.probe?.bottom} scale=${tallProbeMeta.scale} ${tallProbeMeta.placement} top=${Math.round(tallProbePlacement.hint.top)}–${Math.round(tallProbePlacement.hint.bottom)}`
+  )
+  await screenshot('practice-hint-staff-tall-row.png')
+  await evaluate(`(() => {
+    document.querySelector('[data-test="tall-row-probe"]')?.remove()
+    window.scrollTo(0, ${tallProbe?.savedScroll ?? 0})
+    window.dispatchEvent(new Event('resize'))
+  })()`)
+  await sleep(500)
 
   await evaluate('window.__sendMidi(62)')
   const wrongHint = await waitFor(async () => {
@@ -1099,6 +1648,149 @@ try {
     wrongPlacement === null ? '没有提示' : `top=${Math.round(wrongPlacement.hint.top)}`
   )
   await screenshot('practice-hint-staff-wrong.png')
+
+  // Low wrong notes (D3/E3) make the ledger heuristic switch to bass clef
+  // and keep the wrong pitches as ordered sequential noteheads, not a chord.
+  // (C2 is filtered by the low-accompaniment guard; C3 would count as an
+  // octave match for C4 and clear the previous wrong pitch.)
+  await evaluate('window.__sendMidi(50)')
+  await evaluate('window.__sendMidi(52)')
+  const bassHint = await waitFor(async () => {
+    const state = await evaluate(`(() => {
+      const hint = document.querySelector('[data-test="practice-hint"]')
+      if (!hint || hint.getAttribute('data-reason') !== 'wrong' || hint.getAttribute('data-view') !== 'staff') return null
+      const staffContainer = hint.querySelector('[data-test="practice-hint-staff"]')
+      if (staffContainer?.getAttribute('data-clef') !== 'bass') return null
+      const svg = staffContainer.querySelector('svg')
+      if (!svg || svg.getAttribute('data-clef') !== 'bass') return null
+      const wrongEls = [...svg.querySelectorAll('[data-test="practice-hint-wrong"]')]
+      if (wrongEls.length < 3) return null
+      const staff = svg.querySelector('g.staff')
+      const staffRows = staff
+        ? [...staff.children]
+          .filter(el => el.tagName.toLowerCase() === 'path')
+          .map(path => {
+            const ctm = path.getScreenCTM()
+            if (!ctm || typeof path.getPointAtLength !== 'function') return null
+            const start = path.getPointAtLength(0).matrixTransform(ctm)
+            const end = path.getPointAtLength(path.getTotalLength()).matrixTransform(ctm)
+            return {
+              y: Math.round(((start.y + end.y) / 2) * 100) / 100,
+              startX: Math.round(start.x * 100) / 100
+            }
+          })
+          .filter(Boolean)
+          .sort((a, b) => a.y - b.y)
+        : []
+      const topLine = staffRows[0]?.y ?? 0
+      const bottomLine = staffRows[staffRows.length - 1]?.y ?? 0
+      const lineSpacing = staffRows.length >= 5 ? (bottomLine - topLine) / (staffRows.length - 1) : 0
+      const expectedY = {
+        C4: topLine - lineSpacing,
+        G3: topLine + lineSpacing * 0.5,
+        C3: topLine + lineSpacing * 2.5,
+        G2: topLine + lineSpacing * 4
+      }
+      const noteCenterX = el => {
+        const use = el.querySelector('.notehead use')
+        if (use) {
+          const r = use.getBoundingClientRect()
+          return Math.round(((r.left + r.right) / 2) * 100) / 100
+        }
+        const r = el.getBoundingClientRect()
+        return Math.round(((r.left + r.right) / 2) * 100) / 100
+      }
+      const markers = [...hint.querySelectorAll('[data-test="practice-hint-c"], [data-test="practice-hint-g"]')]
+        .map(el => {
+          const rect = el.getBoundingClientRect()
+          const connector = el.querySelector('[data-test="practice-hint-connector"]')
+          let connectorY = null
+          let connectorEndX = null
+          if (connector && typeof connector.getPointAtLength === 'function') {
+            const ctm = connector.getScreenCTM()
+            if (ctm) {
+              const start = connector.getPointAtLength(0).matrixTransform(ctm)
+              const end = connector.getPointAtLength(connector.getTotalLength()).matrixTransform(ctm)
+              connectorY = Math.round(((start.y + end.y) / 2) * 100) / 100
+              connectorEndX = Math.round(end.x * 100) / 100
+            }
+          }
+          return {
+            label: el.getAttribute('data-label') ?? '',
+            midi: Number(el.getAttribute('data-midi')),
+            staffPosition: el.getAttribute('data-staff-position') ?? '',
+            normalizedY: Number(el.getAttribute('data-normalized-y')),
+            left: Math.round(rect.left),
+            top: Math.round(rect.top),
+            centerY: Math.round(((rect.top + rect.bottom) / 2) * 100) / 100,
+            connectorY,
+            connectorEndX
+          }
+        })
+      const wrongs = wrongEls.map(el => ({
+        midi: Number(el.getAttribute('data-midi')),
+        label: el.getAttribute('data-label') ?? '',
+        x: noteCenterX(el),
+        fill: getComputedStyle(el).fill
+      }))
+      const targetEls = [...svg.querySelectorAll('[data-test="practice-hint-target"]')]
+      const targets = targetEls.map(el => ({
+        midi: Number(el.getAttribute('data-midi')),
+        x: noteCenterX(el)
+      }))
+      const clefUse = svg.querySelector('g.clef use')
+      const clefHref = clefUse?.getAttribute('xlink:href') ?? clefUse?.getAttribute('href') ?? ''
+      const hintRect = hint.getBoundingClientRect()
+      return {
+        reason: hint.getAttribute('data-reason'),
+        clefAttr: staffContainer.getAttribute('data-clef'),
+        svgClefAttr: svg.getAttribute('data-clef'),
+        bassClefGlyph: clefHref.includes('E062'),
+        meterSig: Boolean(svg.querySelector('.meterSig, [class*="meterSig"]')),
+        staffLineCount: staffRows.length,
+        staffStartX: staffRows[0]?.startX ?? null,
+        lineSpacing: Math.round(lineSpacing * 100) / 100,
+        expectedY,
+        markers,
+        wrongs,
+        targets,
+        overflow: hintRect.left < 0 || hintRect.right > window.innerWidth
+          || hintRect.top < 0 || hintRect.bottom > window.innerHeight
+      }
+    })()`)
+    return state
+  }, 8_000, 'bass practice hint')
+  check(
+    '低音自动切到低音谱号，误按音按顺序分列且 C/G 标记随谱号对齐',
+    bassHint.reason === 'wrong'
+    && bassHint.clefAttr === 'bass'
+    && bassHint.svgClefAttr === 'bass'
+    && bassHint.bassClefGlyph === true
+    && bassHint.meterSig === false
+    && bassHint.overflow === false
+    && bassHint.staffLineCount === 5
+    && bassHint.markers.length === 4
+    && bassHint.markers.map(entry => entry.label).join(',') === 'C4,G3,C3,G2'
+    && bassHint.markers.map(entry => entry.midi).join(',') === '60,55,48,43'
+    && bassHint.markers.map(entry => entry.staffPosition).join(',') === 'ledger-above,space-4,space-2,line-1'
+    && Math.max(...bassHint.markers.map(entry => entry.left))
+    - Math.min(...bassHint.markers.map(entry => entry.left)) <= 4
+    && bassHint.markers.every((marker, index) => Math.abs(marker.centerY - bassHint.expectedY[marker.label]) <= 2.5
+      && marker.connectorY !== null
+      && Math.abs(marker.connectorY - bassHint.expectedY[marker.label]) <= 1.5
+      && marker.connectorEndX !== null
+      && Math.abs(marker.connectorEndX - bassHint.staffStartX) <= 2
+      && (index === 0 || marker.normalizedY > bassHint.markers[index - 1].normalizedY))
+    && bassHint.targets.length === 2
+    && bassHint.targets.map(entry => entry.midi).sort((a, b) => a - b).join(',') === '60,72'
+    && new Set(bassHint.targets.map(entry => entry.x)).size === 1
+    && bassHint.wrongs.length === 3
+    && bassHint.wrongs.map(entry => entry.midi).join(',') === '50,52,62'
+    && bassHint.wrongs.every((entry, index) => index === 0 || entry.x > bassHint.wrongs[index - 1].x + 5)
+    && bassHint.wrongs.every(entry => entry.fill === 'rgb(220, 38, 38)'),
+    `clef=${bassHint.clefAttr}/${bassHint.svgClefAttr} glyph=${bassHint.bassClefGlyph} markers=${bassHint.markers.map(entry => `${entry.label}@y${entry.centerY}/期望${Math.round(bassHint.expectedY[entry.label] ?? 0)}`).join(' ')} wrongs=${bassHint.wrongs.map(entry => `${entry.label}@x${entry.x}`).join(' ')} targets=${bassHint.targets.map(entry => `${entry.midi}@x${entry.x}`).join(' ')}`
+  )
+  await screenshot('practice-hint-staff-bass.png')
 
   await evaluate('window.__sendMidi(72)')
   await evaluate('window.__sendMidi(60)')
@@ -1205,8 +1897,9 @@ try {
     && jianpuHint.wrongs[0].color === 'rgb(220, 38, 38)'
     && jianpuHint.digitSize !== null
     && jianpuHint.digitSize >= 20
-    && jianpuHint.width >= 290
-    && jianpuHint.width <= 340
+    && jianpuHint.digitSize <= 22
+    && jianpuHint.width >= 260
+    && jianpuHint.width <= 300
     && jianpuHint.overflow === false
     && jianpuHint.detachedColumn === false
     && jianpuHint.markers.length === 2
@@ -1232,6 +1925,51 @@ try {
       && marker.overlapHeight >= 4),
     `cells=${jianpuHint.cells} digit=${jianpuHint.digitSize}px ${jianpuHint.width}x${jianpuHint.height} detached=${jianpuHint.detachedColumn} markers=${jianpuHint.markers.map(entry => `${entry.test}:${entry.text}@deg${entry.degree}/cell${entry.cellDegree} x${entry.left}-${entry.right} cell${entry.cellLeft}-${entry.cellRight} overlap=${entry.overlapWidth}x${entry.overlapHeight}`).join(' | ')}`
   )
+  const jianpuThemeLight = await collectJianpuHintTheme()
+  await setColorScheme('dark')
+  const jianpuThemeDark = await collectJianpuHintTheme()
+  await screenshot('practice-hint-jianpu-wrong-dark.png')
+  await setColorScheme('light')
+  const jianpuThemeRestored = await collectJianpuHintTheme()
+  const jianpuBorderless = [jianpuThemeLight, jianpuThemeDark].every(theme =>
+    theme.markers.length === 2
+    && theme.markers.every(marker => marker.borderTopWidth === '0px'
+      && marker.boxShadow === 'none'
+      && marker.outlineStyle === 'none'
+      && (marker.backgroundColor === 'rgba(0, 0, 0, 0)' || marker.backgroundColor === 'transparent'))
+    && theme.target !== null
+    && theme.wrong !== null
+    && theme.target.borderTopWidth === '0px'
+    && theme.target.boxShadow === 'none'
+    && theme.target.outlineStyle === 'none'
+    && theme.wrong.borderTopWidth === '0px'
+    && theme.wrong.boxShadow === 'none'
+    && theme.wrong.outlineStyle === 'none')
+  check(
+    '简谱 C/G 标记为无边框无底色纯文字且目标/误按标注无边框',
+    jianpuBorderless
+    && jianpuThemeLight.cell?.borderTopWidth !== '0px'
+    && jianpuThemeLight.cell?.borderTopStyle !== 'none',
+    `markers=${jianpuThemeLight.markers.map(marker => `${marker.text}:${marker.borderTopWidth}/${marker.boxShadow}/${marker.backgroundColor}`).join(' ')} cellBorder=${jianpuThemeLight.cell?.borderTopWidth}`
+  )
+  const jianpuLightMarker = jianpuThemeLight.markers[0] ?? {}
+  const jianpuDarkMarker = jianpuThemeDark.markers[0] ?? {}
+  const jianpuThemeContrastOk = [jianpuThemeLight, jianpuThemeDark].every(theme =>
+    theme.markers.every(marker => (colorContrast(marker.color, theme.themeBg) ?? 0) >= 4.5)
+    && (colorContrast(theme.target?.color, theme.themeBg) ?? 0) >= 3
+    && (colorContrast(theme.wrong?.color, theme.themeBg) ?? 0) >= 3)
+  check(
+    '简谱 C/G 标记与目标/误按颜色在浅色/深色主题下自适应且对比清晰',
+    jianpuThemeLight.htmlClass.includes('light')
+    && jianpuThemeDark.htmlClass.includes('dark')
+    && jianpuThemeRestored.htmlClass.includes('light')
+    && jianpuLightMarker.color !== jianpuDarkMarker.color
+    && jianpuThemeLight.target?.color !== jianpuThemeDark.target?.color
+    && jianpuThemeLight.wrong?.color !== jianpuThemeDark.wrong?.color
+    && jianpuThemeRestored.markers[0]?.color === jianpuLightMarker.color
+    && jianpuThemeContrastOk,
+    `light ink=${jianpuLightMarker.color} target=${jianpuThemeLight.target?.color} wrong=${jianpuThemeLight.wrong?.color} bg=${jianpuThemeLight.themeBg}；dark ink=${jianpuDarkMarker.color} target=${jianpuThemeDark.target?.color} wrong=${jianpuThemeDark.wrong?.color} bg=${jianpuThemeDark.themeBg}；对比 light ${formatContrast(jianpuLightMarker.color, jianpuThemeLight.themeBg)}/${formatContrast(jianpuThemeLight.target?.color, jianpuThemeLight.themeBg)}/${formatContrast(jianpuThemeLight.wrong?.color, jianpuThemeLight.themeBg)} dark ${formatContrast(jianpuDarkMarker.color, jianpuThemeDark.themeBg)}/${formatContrast(jianpuThemeDark.target?.color, jianpuThemeDark.themeBg)}/${formatContrast(jianpuThemeDark.wrong?.color, jianpuThemeDark.themeBg)}`
+  )
   const jianpuPlacement = await hintPlacement([1, 5])
   check(
     '简谱提示不遮挡当前行',
@@ -1241,9 +1979,23 @@ try {
   await screenshot('practice-hint-jianpu-wrong.png')
 
   await send('Emulation.setDeviceMetricsOverride', {
-    width: 1280, height: 900, deviceScaleFactor: 1, mobile: false
+    width: 390, height: 600, deviceScaleFactor: 1, mobile: true
   })
-  await sleep(500)
+  await sleep(550)
+  const jianpuShortPlacement = await hintPlacement([1, 5])
+  check(
+    '短屏 390x600 下简谱提示仍不遮挡当前行',
+    jianpuShortPlacement !== null
+    && jianpuShortPlacement.intersects === false
+    && jianpuShortPlacement.insideSafe === true,
+    jianpuShortPlacement === null
+      ? '没有提示'
+      : `top=${Math.round(jianpuShortPlacement.hint.top)}–${Math.round(jianpuShortPlacement.hint.bottom)} / 行 ${jianpuShortPlacement.row === null ? '无' : `${Math.round(jianpuShortPlacement.row.top)}–${Math.round(jianpuShortPlacement.row.bottom)}`}`
+  )
+  await send('Emulation.setDeviceMetricsOverride', {
+    width: 1280, height: 800, deviceScaleFactor: 1, mobile: false
+  })
+  await sleep(550)
   const desktopHintPlacement = await hintPlacement([1, 5])
   check(
     '桌面宽度下提示仍不遮挡当前行',
@@ -1291,6 +2043,25 @@ try {
   )
   const stoppedHintHidden = await evaluate('!document.querySelector(\'[data-test="practice-hint"]\')')
   check('停止练习后提示隐藏', stoppedHintHidden === true)
+  const hintLifecycleMonitor = await stopHintOverlapMonitor()
+  const hintLifecycleStates = Object.keys(hintLifecycleMonitor?.states ?? {})
+  check(
+    '提示生命周期逐帧采样均不遮挡当前行与目标锚点',
+    hintLifecycleMonitor !== null
+    && hintLifecycleMonitor.visibleSamples >= 100
+    && hintLifecycleMonitor.overlapCount === 0
+    && hintLifecycleMonitor.unsafeCount === 0
+    && hintLifecycleMonitor.maxOverlapArea === 0
+    && hintLifecycleMonitor.minGap !== null
+    && hintLifecycleMonitor.minGap >= 6
+    && hintLifecycleStates.includes('idle:loading')
+    && hintLifecycleStates.includes('idle:ready')
+    && hintLifecycleStates.includes('wrong:loading')
+    && hintLifecycleStates.includes('wrong:ready'),
+    hintLifecycleMonitor === null
+      ? '没有采样'
+      : `可见样本=${hintLifecycleMonitor.visibleSamples} 重叠=${hintLifecycleMonitor.overlapCount} 越界=${hintLifecycleMonitor.unsafeCount} 最小间距=${hintLifecycleMonitor.minGap}px 最大重叠面积=${hintLifecycleMonitor.maxOverlapArea} 状态=${hintLifecycleStates.join(',')} 缩放=${Object.keys(hintLifecycleMonitor.scales ?? {}).join(',')}${hintLifecycleMonitor.overlapSamples.length > 0 ? ` 首个=${JSON.stringify(hintLifecycleMonitor.overlapSamples[0])}` : ''}`
+  )
 
   // ---- 单谱表：没有双手就不显示声部筛选 ----
   await open('/import/musicxml')

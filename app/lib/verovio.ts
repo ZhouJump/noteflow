@@ -30,15 +30,19 @@ const RENDER_OPTIONS = {
   justifyVertically: false
 } satisfies Record<string, unknown>
 
-/** Compact options for the floating practice hint's single-system staff. */
+/**
+ * Compact options for the floating practice hint's single-system staff.
+ * Margins are zeroed because the hint post-processor crops the SVG viewBox
+ * tightly around the rendered C/G markers and staff content.
+ */
 const HINT_RENDER_OPTIONS = {
   ...RENDER_OPTIONS,
   scale: 52,
   pageWidth: 520,
-  pageMarginLeft: 10,
-  pageMarginRight: 10,
-  pageMarginTop: 6,
-  pageMarginBottom: 6,
+  pageMarginLeft: 0,
+  pageMarginRight: 0,
+  pageMarginTop: 0,
+  pageMarginBottom: 0,
   breaks: 'none',
   adjustPageHeight: true,
   svgViewBox: true,

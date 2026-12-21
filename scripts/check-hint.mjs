@@ -29,7 +29,9 @@ registerHooks({
 const {
   HINT_IDLE_MS,
   buildJianpuHintCells,
+  hintClefFor,
   hintIntersectsRow,
+  hintLedgerLinesForMidi,
   hintStaffReferenceLayout,
   hintStaffReferenceMarkers,
   initialHintIdleBaseline,
@@ -83,17 +85,18 @@ try {
   )
 
   // ---- Staff C/G markers derived from actual Verovio staff geometry ----
-  // Sample frame matches a Verovio hint SVG (outer 169x100, nested 3250x1920,
-  // page-margin y=60, staff lines 540..1260, startX 1066).
-  const staffFrame = {
-    outerViewBox: { width: 169, height: 100 },
-    innerViewBox: { width: 3250, height: 1920 },
-    pageOffsetY: 60,
+  // Sample frames match the trimmed Verovio hint SVG: zero page margins mean
+  // the staff starts at x=0 and plain C/G labels sit at negative x before cropping.
+  const trebleFrame = {
+    clef: 'treble',
+    outerViewBox: { width: 115, height: 94 },
+    innerViewBox: { width: 2210, height: 1800 },
+    pageOffsetY: 0,
     staffLineYs: [540, 720, 900, 1080, 1260],
-    staffStartX: 1066,
-    staffEndX: 3052
+    staffStartX: 0,
+    staffEndX: 2218
   }
-  const staffMarkers = hintStaffReferenceMarkers(staffFrame)
+  const staffMarkers = hintStaffReferenceMarkers(trebleFrame)
   check(
     'staff C/G markers follow real Verovio line/space/ledger positions',
     staffMarkers.length === 4
@@ -102,70 +105,133 @@ try {
     && staffMarkers.map(entry => entry.y).join(',') === '450,810,1080,1440'
     && staffMarkers.map(entry => entry.stepsBelowTopLine).join(',') === '-1,3,6,10'
     && staffMarkers.map(entry => entry.staffPosition).join(',') === 'space-above,space-3,line-2,ledger-below'
-    && staffMarkers[0].y < staffFrame.staffLineYs[0]
-    && staffMarkers[1].y === (staffFrame.staffLineYs[1] + staffFrame.staffLineYs[2]) / 2
-    && staffMarkers[2].y === staffFrame.staffLineYs[3]
-    && staffMarkers[3].y === staffFrame.staffLineYs[4] + 180
+    && staffMarkers[0].y < trebleFrame.staffLineYs[0]
+    && staffMarkers[1].y === (trebleFrame.staffLineYs[1] + trebleFrame.staffLineYs[2]) / 2
+    && staffMarkers[2].y === trebleFrame.staffLineYs[3]
+    && staffMarkers[3].y === trebleFrame.staffLineYs[4] + 180
     && staffMarkers.every((entry, index) => index === 0 || entry.y > staffMarkers[index - 1].y),
     staffMarkers.map(entry => `${entry.label}@${entry.y}(${entry.staffPosition})=${entry.normalizedY.toFixed(4)}`).join(' ')
   )
   check(
     'staff C/G normalized y positions track outer SVG viewBox',
-    Math.abs(staffMarkers[0].normalizedY - 0.266) < 0.001
-    && Math.abs(staffMarkers[1].normalizedY - 0.4532) < 0.001
-    && Math.abs(staffMarkers[2].normalizedY - 0.5936) < 0.001
-    && Math.abs(staffMarkers[3].normalizedY - 0.7808) < 0.001
+    Math.abs(staffMarkers[0].normalizedY - 0.2509) < 0.001
+    && Math.abs(staffMarkers[1].normalizedY - 0.4502) < 0.001
+    && Math.abs(staffMarkers[2].normalizedY - 0.5996) < 0.001
+    && Math.abs(staffMarkers[3].normalizedY - 0.7989) < 0.001
     && staffMarkers.every(entry => entry.normalizedY > 0 && entry.normalizedY < 1)
-    && hintStaffReferenceMarkers({ ...staffFrame, staffLineYs: [540, 720] }).length === 0
+    && hintStaffReferenceMarkers({ ...trebleFrame, staffLineYs: [540, 720] }).length === 0
   )
-  const staffLayout = hintStaffReferenceLayout(staffFrame)
-  const markerColumnFraction = staffLayout.length > 0
-    ? (staffLayout[0].columnWidth * Math.min(
-        staffFrame.outerViewBox.width / staffFrame.innerViewBox.width,
-        staffFrame.outerViewBox.height / staffFrame.innerViewBox.height
-      )) / staffFrame.outerViewBox.width
+  const staffLayout = hintStaffReferenceLayout(trebleFrame)
+  const staffContentWidth = trebleFrame.staffEndX - trebleFrame.staffStartX
+  const columnShare = staffLayout.length > 0
+    ? staffLayout[0].columnWidth / (staffContentWidth + staffLayout[0].columnWidth)
     : 1
   check(
-    'staff C/G badges stay in a narrow column with connectors to the staff edge',
+    'staff C/G labels stay in a narrow borderless column with solid connectors to the staff edge',
     staffLayout.length === 4
-    && staffLayout.every((entry, index) => entry.connector.x2 === staffFrame.staffStartX
+    && staffLayout.every((entry, index) => entry.connector.x2 === trebleFrame.staffStartX
       && entry.connector.y === entry.y
       && entry.connector.x1 < entry.connector.x2
-      && entry.connector.x1 === entry.badge.x + entry.badge.width
+      && !('dash' in entry.connector) && !('gap' in entry.connector)
+      && !('badge' in entry)
+      && entry.labelBox.width > 0 && entry.labelBox.height > 0 && entry.labelBox.fontSize > 0
+      && Math.abs(entry.connector.x1 - (entry.labelBox.x + entry.labelBox.width / 2)) < 1e-6
       && entry.labelBox.y === entry.y
-      && entry.labelBox.x > entry.badge.x && entry.labelBox.x < entry.connector.x1
-      && entry.endpoint.cx === staffFrame.staffStartX
+      && entry.labelBox.x < entry.connector.x1
+      && entry.labelBox.x + entry.labelBox.width / 2 <= trebleFrame.staffStartX
+      && entry.endpoint.cx === trebleFrame.staffStartX
       && entry.endpoint.cy === entry.y
-      && entry.badge.x >= 0
-      && entry.badge.x + entry.badge.width <= staffFrame.staffStartX
-      && (index === 0 || entry.badge.y > staffLayout[index - 1].badge.y + staffLayout[index - 1].badge.height))
-    && markerColumnFraction > 0 && markerColumnFraction < 0.16,
+      && (index === 0 || entry.labelBox.y - entry.labelBox.height / 2
+      > staffLayout[index - 1].labelBox.y + staffLayout[index - 1].labelBox.height / 2))
+    && columnShare > 0 && columnShare < 0.16,
     staffLayout.length === 0
       ? 'no layout'
-      : `inner=${Math.round(staffLayout[0].columnWidth)}px fraction=${markerColumnFraction.toFixed(3)} badges=${staffLayout.map(entry => `${Math.round(entry.badge.y)}..${Math.round(entry.badge.y + entry.badge.height)}`).join(' ')}`
+      : `inner=${Math.round(staffLayout[0].columnWidth)} share=${columnShare.toFixed(3)} labels=${staffLayout.map(entry => `${Math.round(entry.labelBox.y - entry.labelBox.height / 2)}..${Math.round(entry.labelBox.y + entry.labelBox.height / 2)}`).join(' ')}`
+  )
+  const bassFrame = { ...trebleFrame, clef: 'bass' }
+  const bassMarkers = hintStaffReferenceMarkers(bassFrame)
+  const bassLayout = hintStaffReferenceLayout(bassFrame)
+  check(
+    'bass clef C/G markers use nearby G3/C3/G2/C4 staff positions',
+    bassMarkers.length === 4
+    && bassMarkers.map(entry => entry.label).join(',') === 'C4,G3,C3,G2'
+    && bassMarkers.map(entry => entry.midi).join(',') === '60,55,48,43'
+    && bassMarkers.map(entry => entry.y).join(',') === '360,630,990,1260'
+    && bassMarkers.map(entry => entry.stepsBelowTopLine).join(',') === '-2,1,5,8'
+    && bassMarkers.map(entry => entry.staffPosition).join(',') === 'ledger-above,space-4,space-2,line-1'
+    && bassMarkers[0].y === bassFrame.staffLineYs[0] - 180
+    && bassMarkers[1].y === bassFrame.staffLineYs[0] + 90
+    && bassMarkers[2].y === bassFrame.staffLineYs[2] + 90
+    && bassMarkers[3].y === bassFrame.staffLineYs[4]
+    && bassLayout.length === 4
+    && bassLayout.every(entry => entry.connector.x2 === bassFrame.staffStartX
+      && entry.connector.y === entry.y
+      && !('dash' in entry.connector) && !('gap' in entry.connector)
+      && !('badge' in entry)
+      && entry.labelBox.width > 0 && entry.labelBox.height > 0
+      && Math.abs(entry.connector.x1 - (entry.labelBox.x + entry.labelBox.width / 2)) < 1e-6
+      && entry.labelBox.x + entry.labelBox.width / 2 <= bassFrame.staffStartX),
+    bassMarkers.map(entry => `${entry.label}@${entry.y}(${entry.staffPosition})`).join(' ')
+  )
+  const clefCases = [
+    { target: [60, 72], wrong: [62], clef: 'treble' },
+    { target: [43, 48], wrong: [], clef: 'bass' },
+    { target: [60], wrong: [], clef: 'treble' },
+    { target: [60], wrong: [43], clef: 'bass' },
+    { target: [84], wrong: [], clef: 'treble' },
+    { target: [60, 84], wrong: [], clef: 'treble' },
+    { target: [36, 40], wrong: [], clef: 'bass' }
+  ]
+  check(
+    'clef heuristic picks the clef with least ledger-line burden',
+    clefCases.every(entry => hintClefFor(entry.target, entry.wrong) === entry.clef)
+    && hintLedgerLinesForMidi(60, 'treble') === 1
+    && hintLedgerLinesForMidi(60, 'bass') === 1
+    && hintLedgerLinesForMidi(72, 'treble') === 0
+    && hintLedgerLinesForMidi(72, 'bass') === 4
+    && hintLedgerLinesForMidi(43, 'treble') === 6
+    && hintLedgerLinesForMidi(43, 'bass') === 0
+    && hintClefFor([], []) === 'treble',
+    clefCases.map(entry => `${entry.target.join('+')}/${entry.wrong.join('+')}=${hintClefFor(entry.target, entry.wrong)}`).join(' ')
   )
   const hintXml = buildHintMusicXml([60, 72, 61], [62, 66])
   check(
-    'hint MusicXML is a valid treble-clef 4/4 measure',
+    'hint MusicXML is a valid treble-clef measure without time signature',
     hintXml.startsWith('<?xml version="1.0"')
     && hintXml.includes('<score-partwise version="4.0">')
+    && hintXml.includes('<part-name print-object="no">Hint</part-name>')
     && hintXml.includes('<measure number="1">')
     && hintXml.includes('<divisions>1</divisions>')
     && hintXml.includes('<clef><sign>G</sign><line>2</line></clef>')
-    && hintXml.includes('<time><beats>4</beats><beat-type>4</beat-type></time>')
+    && !hintXml.includes('<time')
+    && !hintXml.includes('timeSignature')
     && (hintXml.match(/<note /g) ?? []).length === 5
     && hintXml.includes('</measure>')
     && hintXml.includes('</score-partwise>'),
     `${(hintXml.match(/<note /g) ?? []).length} notes`
   )
   check(
-    'hint MusicXML keeps stable target/wrong ids and chord/alter tags',
+    'hint MusicXML emits sequential wrong notes and target chord ids/alters',
     ['60', '61', '72'].every(midi => hintXml.includes(`<note id="hint-target-${midi}">`))
     && ['62', '66'].every(midi => hintXml.includes(`<note id="hint-wrong-${midi}">`))
-    && (hintXml.match(/<chord\/>/g) ?? []).length === 3
+    && (hintXml.match(/<chord\/>/g) ?? []).length === 2
+    && hintXml.indexOf('id="hint-target-61"') < hintXml.indexOf('<chord/>')
+    && hintXml.indexOf('<note id="hint-wrong-62">') < hintXml.indexOf('<note id="hint-wrong-66">')
+    && !/<note id="hint-wrong-[^"]+"><chord\/>/.test(hintXml)
     && hintXml.includes('<step>C</step><alter>1</alter><octave>4</octave>')
     && hintXml.includes('<accidental>sharp</accidental>')
-    && hintXml.includes('<step>D</step><alter>0</alter><octave>4</octave>')
+    && hintXml.includes('<step>D</step><alter>0</alter><octave>4</octave>'),
+    `chords=${(hintXml.match(/<chord\/>/g) ?? []).length} wrongOrder=${hintXml.indexOf('hint-wrong-62') < hintXml.indexOf('hint-wrong-66')}`
+  )
+  const bassXml = buildHintMusicXml([43, 48], [36, 40])
+  check(
+    'hint MusicXML switches to bass clef for low-note content',
+    bassXml.includes('<clef><sign>F</sign><line>4</line></clef>')
+    && !bassXml.includes('<clef><sign>G</sign>')
+    && !bassXml.includes('<time')
+    && bassXml.indexOf('<note id="hint-wrong-36">') < bassXml.indexOf('<note id="hint-wrong-40">')
+    && (bassXml.match(/<chord\/>/g) ?? []).length === 1,
+    `bass-notes=${(bassXml.match(/<note /g) ?? []).length}`
   )
   const targetOnlyXml = buildHintMusicXml([72], [])
   const emptyHintXml = buildHintMusicXml([], [])
@@ -180,12 +246,15 @@ try {
     `target-only=${(targetOnlyXml.match(/<note /g) ?? []).length} / empty-ok=${emptyHintXml.includes('<rest/>')}`
   )
   check(
-    'hint cache key is stable and order/duplicate independent',
+    'hint cache key is stable, includes clef, and is order/duplicate independent',
     normalizeHintMidis([72, 60, 72, NaN, Infinity, 200]).join(',') === '60,72'
     && hintMusicXmlKey([72, 60, 60], [66, 62, 62]) === hintMusicXmlKey([60, 72], [62, 66])
     && hintMusicXmlKey([60, 72], [62, 66]) !== hintMusicXmlKey([60, 72], [62, 65])
+    && hintMusicXmlKey([60, 72], [62, 66]).includes(':c:treble')
+    && hintMusicXmlKey([43, 48], []).includes(':c:bass')
+    && hintMusicXmlKey([43, 48], []) !== hintMusicXmlKey([43, 48], [36])
     && HINT_SVG_CACHE_LIMIT === 24,
-    `${hintMusicXmlKey([60, 72], [62, 66])} / limit=${HINT_SVG_CACHE_LIMIT}`
+    `${hintMusicXmlKey([60, 72], [62, 66])} / ${hintMusicXmlKey([43, 48], [])} / limit=${HINT_SVG_CACHE_LIMIT}`
   )
   check(
     'hint SVG cache is bounded and decoration falls back without DOM',
@@ -591,6 +660,115 @@ try {
     && largePlacement.left + largeHint.width <= 390 - 6
     && !hintIntersectsRow(largePlacement, largeHint, largeRow),
     `${largePlacement.placement} left=${largePlacement.left} top=${largePlacement.top}`
+  )
+  const scaledRect = placement => ({ width: placement.width, height: placement.height })
+  const outsideRowWithGap = (placement, row, gap = 8) => {
+    const rect = scaledRect(placement)
+    const clear = !hintIntersectsRow(placement, rect, row)
+    const bottom = placement.top + placement.height
+    const separated = bottom <= row.top - gap + 0.02 || placement.top >= row.bottom + gap - 0.02
+    return clear && separated
+  }
+  const tallRow = { left: 20, top: 200, right: 370, bottom: 380 }
+  const tightViewport = { width: 390, height: 600 }
+  const tallPlacement = placePracticeHint({
+    row: tallRow,
+    viewport: tightViewport,
+    hint: { width: 286, height: 212 },
+    safeTop: 56,
+    safeBottom: 80,
+    gap: 8
+  })
+  check(
+    'tall row in short viewport shrinks hint to fit without overlap',
+    tallPlacement.scale > 0.5 && tallPlacement.scale < 1
+    && Math.abs(tallPlacement.width - 286 * tallPlacement.scale) < 0.1
+    && Math.abs(tallPlacement.height - 212 * tallPlacement.scale) < 0.1
+    && outsideRowWithGap(tallPlacement, tallRow)
+    && tallPlacement.top >= 56 - 0.01
+    && tallPlacement.top + tallPlacement.height <= 520 + 0.02
+    && tallPlacement.legible === false,
+    `${tallPlacement.placement} scale=${tallPlacement.scale} top=${tallPlacement.top} size=${tallPlacement.width}x${tallPlacement.height}`
+  )
+  const shortRow = { left: 20, top: 180, right: 370, bottom: 320 }
+  const shortPlacement = placePracticeHint({
+    row: shortRow,
+    viewport: { width: 390, height: 480 },
+    hint: { width: 286, height: 212 },
+    safeTop: 56,
+    safeBottom: 80,
+    gap: 8
+  })
+  check(
+    'short viewport still places scaled hint inside safe area without overlap',
+    shortPlacement.fitsSafe === true
+    && shortPlacement.scale > 0 && shortPlacement.scale < 0.7
+    && outsideRowWithGap(shortPlacement, shortRow)
+    && shortPlacement.top >= 56 - 0.01
+    && shortPlacement.top + shortPlacement.height <= 400 + 0.02
+    && shortPlacement.left >= 8
+    && shortPlacement.left + shortPlacement.width <= 390 - 8 + 0.02,
+    `${shortPlacement.placement} scale=${shortPlacement.scale} top=${shortPlacement.top} left=${shortPlacement.left}`
+  )
+  const anchorRects = [
+    { left: 80, top: 250, right: 130, bottom: 290 },
+    { left: 200, top: 210, right: 260, bottom: 310 }
+  ]
+  const anchorRow = { left: 20, top: 205, right: 370, bottom: 305 }
+  const anchorPlacement = placePracticeHint({
+    row: anchorRow,
+    anchors: anchorRects,
+    viewport: tightViewport,
+    hint: { width: 286, height: 212 },
+    safeTop: 56,
+    safeBottom: 80,
+    gap: 8
+  })
+  check(
+    'placement avoids row band and every target anchor rect with margin',
+    anchorPlacement.scale > 0.9
+    && outsideRowWithGap(anchorPlacement, anchorRow)
+    && anchorRects.every(anchor => outsideRowWithGap(anchorPlacement, anchor))
+    && anchorPlacement.top >= 56 - 0.01
+    && anchorPlacement.top + anchorPlacement.height <= 520 + 0.02,
+    `${anchorPlacement.placement} scale=${anchorPlacement.scale} top=${anchorPlacement.top}`
+  )
+  const staleRow = { left: 40, top: 120, right: 350, bottom: 160 }
+  const staleAnchor = { left: 120, top: 400, right: 220, bottom: 470 }
+  const stalePlacement = placePracticeHint({
+    row: staleRow,
+    anchors: [staleAnchor],
+    viewport: tightViewport,
+    hint: { width: 286, height: 212 },
+    safeTop: 56,
+    safeBottom: 80,
+    gap: 8
+  })
+  check(
+    'stale row marker union with anchor still never overlaps either rect',
+    stalePlacement.scale > 0
+    && outsideRowWithGap(stalePlacement, staleRow)
+    && outsideRowWithGap(stalePlacement, staleAnchor)
+    && stalePlacement.top >= 56 - 0.01
+    && stalePlacement.top + stalePlacement.height <= 520 + 0.02,
+    `${stalePlacement.placement} scale=${stalePlacement.scale} top=${stalePlacement.top}`
+  )
+  const coveredRow = { left: 0, top: 40, right: 390, bottom: 560 }
+  const coveredPlacement = placePracticeHint({
+    row: coveredRow,
+    viewport: tightViewport,
+    hint: { width: 286, height: 212 },
+    safeTop: 56,
+    safeBottom: 80,
+    gap: 8
+  })
+  check(
+    'row covering safe area uses documented non-overlapping viewport-edge fallback',
+    coveredPlacement.fitsSafe === false
+    && coveredPlacement.legible === false
+    && coveredPlacement.scale > 0 && coveredPlacement.scale < 0.2
+    && outsideRowWithGap(coveredPlacement, coveredRow),
+    `fitsSafe=${coveredPlacement.fitsSafe} scale=${coveredPlacement.scale} top=${coveredPlacement.top}`
   )
 
   const failed = checks.filter(entry => !entry.ok)

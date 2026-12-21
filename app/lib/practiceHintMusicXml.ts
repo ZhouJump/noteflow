@@ -1,13 +1,14 @@
 /**
  * Generated MusicXML for the compact practice-hint staff.
  *
- * The document contains one 4/4 treble-clef measure: the target pitch set as a
- * chord, then the wrongly played pitch set as a separate chord, with stable
- * `hint-target-<midi>` / `hint-wrong-<midi>` note ids so rendered SVG elements
- * can be decorated with hint hooks and colors.
+ * The document contains one measure with no visible time signature: the target
+ * pitch set as a chord, followed by each wrong pitch as its own sequential
+ * quarter note. Clef is chosen from target/wrong ledger-line burden. Stable
+ * `hint-target-<midi>` / `hint-wrong-<midi>` note ids let rendered SVG elements
+ * be decorated with hint hooks and colors.
  */
 
-import { pitchForMidi } from './practiceHint'
+import { hintClefFor, pitchForMidi } from './practiceHint'
 
 export const HINT_SVG_CACHE_LIMIT = 24
 
@@ -29,18 +30,36 @@ export function hintMusicXmlKey(
 ): string {
   const targets = normalizeHintMidis(targetMidis)
   const wrongs = normalizeHintMidis(wrongMidis)
-  return `hint:t:${targets.join(',')}:w:${wrongs.join(',')}`
+  const clef = hintClefFor(targets, wrongs)
+  return `hint:t:${targets.join(',')}:w:${wrongs.join(',')}:c:${clef}`
 }
 
-function chordXml(midis: number[], prefix: 'target' | 'wrong'): string {
-  return midis.map((midi, index) => {
-    const pitch = pitchForMidi(midi)
-    const chord = index > 0 ? '<chord/>' : ''
-    const accidental = pitch.alter > 0
-      ? '<accidental>sharp</accidental>'
-      : pitch.alter < 0 ? '<accidental>flat</accidental>' : ''
-    return `      <note id="hint-${prefix}-${midi}">${chord}<pitch><step>${pitch.step}</step><alter>${pitch.alter}</alter><octave>${pitch.octave}</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type><staff>1</staff>${accidental}</note>`
-  }).join('\n')
+function noteXml(
+  midi: number,
+  prefix: 'target' | 'wrong',
+  chord: boolean
+): string {
+  const pitch = pitchForMidi(midi)
+  const accidental = pitch.alter > 0
+    ? '<accidental>sharp</accidental>'
+    : pitch.alter < 0 ? '<accidental>flat</accidental>' : ''
+  const chordTag = chord ? '<chord/>' : ''
+  return `      <note id="hint-${prefix}-${midi}">${chordTag}<pitch><step>${pitch.step}</step><alter>${pitch.alter}</alter><octave>${pitch.octave}</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type><staff>1</staff>${accidental}</note>`
+}
+
+function targetChordXml(midis: number[]): string {
+  return midis.map((midi, index) => noteXml(midi, 'target', index > 0)).join('\n')
+}
+
+/** Wrong pitches are sequential single notes, never stacked as a chord. */
+function wrongSequenceXml(midis: number[]): string {
+  return midis.map(midi => noteXml(midi, 'wrong', false)).join('\n')
+}
+
+function hintClefXml(clef: 'treble' | 'bass'): string {
+  return clef === 'bass'
+    ? '<clef><sign>F</sign><line>4</line></clef>'
+    : '<clef><sign>G</sign><line>2</line></clef>'
 }
 
 /** Build a small valid MusicXML document for a compact hint staff. */
@@ -50,15 +69,16 @@ export function buildHintMusicXml(
 ): string {
   const targets = normalizeHintMidis(targetMidis)
   const wrongs = normalizeHintMidis(wrongMidis)
+  const clef = hintClefFor(targets, wrongs)
   const body: string[] = []
   let used = 0
   if (targets.length > 0) {
-    body.push(chordXml(targets, 'target'))
+    body.push(targetChordXml(targets))
     used += 1
   }
   if (wrongs.length > 0) {
-    body.push(chordXml(wrongs, 'wrong'))
-    used += 1
+    body.push(wrongSequenceXml(wrongs))
+    used += wrongs.length
   }
   if (used === 0) {
     body.push('      <note id="hint-rest-0"><rest/><duration>4</duration><voice>1</voice><type>whole</type><staff>1</staff></note>')
@@ -69,15 +89,14 @@ export function buildHintMusicXml(
 <score-partwise version="4.0">
   <work><work-title>Practice Hint</work-title></work>
   <part-list>
-    <score-part id="P1"><part-name>Hint</part-name></score-part>
+    <score-part id="P1"><part-name print-object="no">Hint</part-name></score-part>
   </part-list>
   <part id="P1">
     <measure number="1">
       <attributes>
         <divisions>1</divisions>
         <key><fifths>0</fifths></key>
-        <time><beats>4</beats><beat-type>4</beat-type></time>
-        <clef><sign>G</sign><line>2</line></clef>
+        ${hintClefXml(clef)}
       </attributes>
 ${body.join('\n')}
     </measure>

@@ -7,8 +7,10 @@
  */
 
 import {
+  hintClefFor,
   hintNoteLabel,
   hintStaffReferenceLayout,
+  type HintClef,
   type HintStaffFrame,
   type HintStaffMarkerLayout
 } from './practiceHint'
@@ -20,8 +22,8 @@ import {
 } from './practiceHintMusicXml'
 import { renderHintMusicXml } from './verovio'
 
-export const HINT_TARGET_COLOR = '#b45309'
-export const HINT_WRONG_COLOR = '#dc2626'
+export const HINT_TARGET_COLOR = 'var(--nf-hint-target, #b45309)'
+export const HINT_WRONG_COLOR = 'var(--nf-hint-wrong, #dc2626)'
 
 const SVG_NS = 'http://www.w3.org/2000/svg'
 
@@ -107,7 +109,7 @@ function parseStaffLinePath(d: string | null): StaffLinePath | null {
   return { startX: left, endX: right, y: firstY }
 }
 
-function readStaffFrame(doc: Document): HintStaffFrame | null {
+function readStaffFrame(doc: Document, clef: HintClef): HintStaffFrame | null {
   const outerViewBox = parseViewBox(doc.documentElement.getAttribute('viewBox'))
   const innerSvg = doc.querySelector('svg.definition-scale')
   const innerViewBox = parseViewBox(innerSvg?.getAttribute('viewBox') ?? null)
@@ -125,6 +127,7 @@ function readStaffFrame(doc: Document): HintStaffFrame | null {
   const pageMargin = doc.querySelector('g.page-margin')
   const page = parseTranslate(pageMargin?.getAttribute('transform') ?? null)
   return {
+    clef,
     outerViewBox,
     innerViewBox,
     pageOffsetY: page.y,
@@ -153,16 +156,6 @@ function buildStaffMarker(doc: Document, marker: HintStaffMarkerLayout): Element
     'data-normalized-y': marker.normalizedY.toFixed(4),
     'data-staff-position': marker.staffPosition
   })
-  const badge = svgElement(doc, 'rect', {
-    x: numberText(marker.badge.x),
-    y: numberText(marker.badge.y),
-    width: numberText(marker.badge.width),
-    height: numberText(marker.badge.height),
-    rx: numberText(marker.badge.radius),
-    fill: '#f8fafc',
-    // Inline style wins over Verovio's `rect { stroke: currentColor }` rule.
-    style: `stroke:#94a3b8;stroke-width:${numberText(marker.badge.strokeWidth)}`
-  })
   const label = svgElement(doc, 'text', {
     'x': numberText(marker.labelBox.x),
     'y': numberText(marker.labelBox.y),
@@ -170,8 +163,8 @@ function buildStaffMarker(doc: Document, marker: HintStaffMarkerLayout): Element
     'dominant-baseline': 'central',
     'font-family': 'Arial, Helvetica, sans-serif',
     'font-size': numberText(marker.labelBox.fontSize),
-    'font-weight': '600',
-    'fill': '#475569'
+    'font-weight': '700',
+    'style': 'fill:var(--nf-hint-reference-ink, #334155);stroke:none'
   })
   label.textContent = marker.label
   const connector = svgElement(doc, 'line', {
@@ -180,32 +173,28 @@ function buildStaffMarker(doc: Document, marker: HintStaffMarkerLayout): Element
     'y1': numberText(marker.connector.y),
     'x2': numberText(marker.connector.x2),
     'y2': numberText(marker.connector.y),
-    'stroke': '#94a3b8',
-    'stroke-width': numberText(marker.connector.width),
-    'stroke-dasharray': `${numberText(marker.connector.dash)} ${numberText(marker.connector.gap)}`,
-    'stroke-linecap': 'round'
+    'style': `stroke:var(--nf-hint-reference-line, #64748b);stroke-width:${numberText(marker.connector.width)};stroke-linecap:round`
   })
   const endpoint = svgElement(doc, 'circle', {
     cx: numberText(marker.endpoint.cx),
     cy: numberText(marker.endpoint.cy),
     r: numberText(marker.endpoint.radius),
-    fill: '#64748b',
-    stroke: 'none'
+    style: 'fill:var(--nf-hint-reference-line, #64748b);stroke:none'
   })
-  group.append(badge, label, connector, endpoint)
+  group.append(label, connector, endpoint)
   return group
 }
 
-function decorateStaffReference(doc: Document): void {
-  const frame = readStaffFrame(doc)
-  if (frame === null) return
+function decorateStaffReference(doc: Document, clef: HintClef): HintStaffFrame | null {
+  const frame = readStaffFrame(doc, clef)
+  if (frame === null) return null
   const layout = hintStaffReferenceLayout(frame)
-  if (layout.length === 0) return
+  if (layout.length === 0) return null
   const staff = doc.querySelector('g.staff')
   const host = staff?.parentNode
-  if (!(host instanceof Element)) return
-  // The part label ("Hint") only reserves left margin; remove it so the C/G
-  // marker column can use that space without overlapping stray text.
+  if (!(host instanceof Element)) return null
+  // The part label only reserves a large left margin; remove any leftover
+  // label so the C/G marker column can use that space cleanly.
   doc.querySelector('g.label')?.remove()
   const existing = doc.querySelector('[data-test="practice-hint-cg-column"]')
   existing?.remove()
@@ -215,9 +204,68 @@ function decorateStaffReference(doc: Document): void {
   })
   for (const marker of layout) group.append(buildStaffMarker(doc, marker))
   host.append(group)
+  return frame
 }
 
-/** Add target/wrong hooks and colors to a Verovio hint SVG string. */
+interface HintBounds {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+/**
+ * Measure painted content in definition-scale coordinates using a temporary
+ * offscreen SVG. getBBox includes Verovio clefs, notes, stems, ledger lines
+ * and the injected C/G marker column, so cropping never clips actual content.
+ */
+function measureInnerBounds(doc: Document): HintBounds | null {
+  if (typeof document === 'undefined' || document.body === null) return null
+  const host = document.createElement('div')
+  host.setAttribute('aria-hidden', 'true')
+  host.style.cssText = 'position:fixed;left:-10000px;top:0;width:600px;height:400px;opacity:0;pointer-events:none;overflow:hidden'
+  try {
+    host.innerHTML = new XMLSerializer().serializeToString(doc.documentElement)
+    document.body.appendChild(host)
+    const inner = host.querySelector('svg.definition-scale') as SVGGraphicsElement | null
+    if (inner === null || typeof inner.getBBox !== 'function') return null
+    const box = inner.getBBox()
+    if (!Number.isFinite(box.width) || !Number.isFinite(box.height)
+      || box.width <= 0 || box.height <= 0) return null
+    return { x: box.x, y: box.y, width: box.width, height: box.height }
+  } catch {
+    return null
+  } finally {
+    host.remove()
+  }
+}
+
+/**
+ * Crop both the inner definition-scale viewBox and outer root viewBox to the
+ * painted content plus a small margin. After this, inner coordinates map 1:1
+ * to outer viewBox coordinates and the leftmost C/G badge sits near the SVG
+ * left edge instead of after Verovio's large reserved margin.
+ */
+function cropHintSvg(doc: Document, frame: HintStaffFrame, padding: number): void {
+  const bounds = measureInnerBounds(doc)
+  if (bounds === null) return
+  const x = Math.floor(bounds.x - padding)
+  const y = Math.floor(bounds.y - padding)
+  const width = Math.ceil(bounds.width + padding * 2)
+  const height = Math.ceil(bounds.height + padding * 2)
+  if (width <= 0 || height <= 0) return
+  const inner = doc.querySelector('svg.definition-scale')
+  inner?.setAttribute('viewBox', `${x} ${y} ${width} ${height}`)
+  doc.documentElement.setAttribute('viewBox', `0 0 ${width} ${height}`)
+  for (const marker of Array.from(doc.querySelectorAll('[data-staff-y]'))) {
+    const staffY = Number(marker.getAttribute('data-staff-y'))
+    if (!Number.isFinite(staffY)) continue
+    const normalizedY = (staffY + frame.pageOffsetY - y) / height
+    marker.setAttribute('data-normalized-y', Math.max(0, Math.min(1, normalizedY)).toFixed(4))
+  }
+}
+
+/** Add target/wrong hooks, C/G markers, clef metadata and crop to a hint SVG. */
 export function decorateHintSvg(
   rawSvg: string,
   targetMidis: readonly number[],
@@ -227,9 +275,15 @@ export function decorateHintSvg(
   try {
     const doc = new DOMParser().parseFromString(rawSvg, 'image/svg+xml')
     if (doc.querySelector('parsererror') !== null) return rawSvg
+    const clef = hintClefFor(targetMidis, wrongMidis)
+    doc.documentElement.setAttribute('data-clef', clef)
     decorateGroup(doc, 'target', targetMidis, 'practice-hint-target', HINT_TARGET_COLOR)
     decorateGroup(doc, 'wrong', wrongMidis, 'practice-hint-wrong', HINT_WRONG_COLOR)
-    decorateStaffReference(doc)
+    const frame = decorateStaffReference(doc, clef)
+    if (frame !== null && frame.staffLineYs.length === 5) {
+      const spacing = (frame.staffLineYs[4] - frame.staffLineYs[0]) / 4
+      cropHintSvg(doc, frame, Math.max(24, spacing * 0.25))
+    }
     return new XMLSerializer().serializeToString(doc.documentElement)
   } catch {
     return rawSvg

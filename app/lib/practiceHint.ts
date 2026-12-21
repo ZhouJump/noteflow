@@ -142,7 +142,69 @@ export function updateHintIdleBaseline(
 
 // ---- Staff hint mapping --------------------------------------------------
 
-export type HintStaffPositionKind = 'space-above' | 'space-3' | 'line-2' | 'ledger-below'
+export type HintClef = 'treble' | 'bass'
+
+export type HintStaffPositionKind
+  = | 'space-above'
+    | 'space-3'
+    | 'line-2'
+    | 'ledger-below'
+    | 'ledger-above'
+    | 'space-4'
+    | 'space-2'
+    | 'line-1'
+
+interface ClefStaffBounds {
+  bottomLineDiatonic: number
+  topLineDiatonic: number
+}
+
+/** Treble: E4 bottom line to F5 top line. Bass: G2 bottom line to A3 top line. */
+const CLEF_STAFF_BOUNDS: Record<HintClef, ClefStaffBounds> = {
+  treble: { bottomLineDiatonic: 30, topLineDiatonic: 38 },
+  bass: { bottomLineDiatonic: 18, topLineDiatonic: 26 }
+}
+
+/** Number of ledger lines a pitch needs in the given clef (0 inside the staff). */
+export function hintLedgerLinesForMidi(midi: number, clef: HintClef): number {
+  const bounds = CLEF_STAFF_BOUNDS[clef]
+  const diatonic = diatonicForMidi(safeMidi(midi))
+  if (diatonic < bounds.bottomLineDiatonic) {
+    return Math.max(0, Math.ceil((bounds.bottomLineDiatonic - diatonic - 1) / 2))
+  }
+  if (diatonic > bounds.topLineDiatonic) {
+    return Math.max(0, Math.ceil((diatonic - bounds.topLineDiatonic - 1) / 2))
+  }
+  return 0
+}
+
+/**
+ * Choose treble or bass clef by minimizing the ledger-line burden of the
+ * target and wrong notes. Compare max burden first, then total; ties keep
+ * treble. Low left-hand notes naturally prefer bass, high notes treble.
+ */
+export function hintClefFor(
+  targetMidis: readonly number[],
+  wrongMidis: readonly number[]
+): HintClef {
+  const midis = [...targetMidis, ...wrongMidis].filter(midi => Number.isFinite(midi))
+  if (midis.length === 0) return 'treble'
+  const burden = (clef: HintClef): { max: number, sum: number } => {
+    let max = 0
+    let sum = 0
+    for (const midi of midis) {
+      const lines = hintLedgerLinesForMidi(midi, clef)
+      sum += lines
+      if (lines > max) max = lines
+    }
+    return { max, sum }
+  }
+  const treble = burden('treble')
+  const bass = burden('bass')
+  if (bass.max < treble.max) return 'bass'
+  if (bass.max > treble.max) return 'treble'
+  return bass.sum < treble.sum ? 'bass' : 'treble'
+}
 
 /**
  * Geometry of the Verovio-rendered mini staff in its own coordinate spaces.
@@ -151,6 +213,8 @@ export type HintStaffPositionKind = 'space-above' | 'space-3' | 'line-2' | 'ledg
  * aligned at every responsive scale.
  */
 export interface HintStaffFrame {
+  /** Selected clef used for the rendered hint staff. */
+  clef: HintClef
   /** Outer hint SVG viewBox dimensions. */
   outerViewBox: { width: number, height: number }
   /** Inner Verovio definition-scale SVG viewBox dimensions. */
@@ -176,40 +240,49 @@ export interface HintStaffReferenceMarker {
   staffPosition: HintStaffPositionKind
 }
 
-export interface HintStaffBadgeBox {
-  x: number
-  y: number
-  width: number
-  height: number
-  radius: number
-  strokeWidth: number
-}
-
 export interface HintStaffMarkerLayout extends HintStaffReferenceMarker {
-  badge: HintStaffBadgeBox
-  labelBox: { x: number, y: number, fontSize: number }
+  /** Invisible layout box for the plain C/G label (no drawn badge/border). */
+  labelBox: {
+    x: number
+    y: number
+    width: number
+    height: number
+    fontSize: number
+  }
   connector: {
     x1: number
     y: number
     x2: number
     width: number
-    dash: number
-    gap: number
   }
   endpoint: { cx: number, cy: number, radius: number }
-  /** Horizontal footprint from badge left edge to connector endpoint. */
+  /** Horizontal footprint from label left edge to connector endpoint. */
   columnWidth: number
 }
 
-const HINT_STAFF_REFERENCE_DEFS = [
-  { note: 'G', midi: 79, staffPosition: 'space-above' },
-  { note: 'C', midi: 72, staffPosition: 'space-3' },
-  { note: 'G', midi: 67, staffPosition: 'line-2' },
-  { note: 'C', midi: 60, staffPosition: 'ledger-below' }
-] as const
+const HINT_STAFF_REFERENCE_DEFS: Record<
+  HintClef,
+  readonly { note: 'C' | 'G', midi: number, staffPosition: HintStaffPositionKind }[]
+> = {
+  treble: [
+    { note: 'G', midi: 79, staffPosition: 'space-above' },
+    { note: 'C', midi: 72, staffPosition: 'space-3' },
+    { note: 'G', midi: 67, staffPosition: 'line-2' },
+    { note: 'C', midi: 60, staffPosition: 'ledger-below' }
+  ],
+  bass: [
+    { note: 'C', midi: 60, staffPosition: 'ledger-above' },
+    { note: 'G', midi: 55, staffPosition: 'space-4' },
+    { note: 'C', midi: 48, staffPosition: 'space-2' },
+    { note: 'G', midi: 43, staffPosition: 'line-1' }
+  ]
+}
 
-/** Diatonic index of F5, the top line of a treble staff (octave 5 * 7 + F). */
-const TOP_STAFF_LINE_DIATONIC = 5 * 7 + (LETTER_DIATONIC.F ?? 3)
+/** Diatonic index of the top staff line per clef (treble F5, bass A3). */
+const TOP_STAFF_LINE_DIATONIC: Record<HintClef, number> = {
+  treble: 5 * 7 + (LETTER_DIATONIC.F ?? 3),
+  bass: 3 * 7 + (LETTER_DIATONIC.A ?? 5)
+}
 
 function staffLineSpacing(frame: HintStaffFrame): number {
   if (frame.staffLineYs.length !== 5) return 0
@@ -236,8 +309,8 @@ export function hintStaffReferenceMarkers(frame: HintStaffFrame): HintStaffRefer
   const letterboxY = (outer.height - inner.height * scale) / 2
   const topLineY = frame.staffLineYs[0]
   const stepY = lineSpacing / 2
-  return HINT_STAFF_REFERENCE_DEFS.map((def) => {
-    const stepsBelowTopLine = TOP_STAFF_LINE_DIATONIC - diatonicForMidi(def.midi)
+  return HINT_STAFF_REFERENCE_DEFS[frame.clef].map((def) => {
+    const stepsBelowTopLine = TOP_STAFF_LINE_DIATONIC[frame.clef] - diatonicForMidi(def.midi)
     const y = topLineY + stepsBelowTopLine * stepY
     const normalizedY = (letterboxY + (y + frame.pageOffsetY) * scale) / outer.height
     return {
@@ -253,48 +326,38 @@ export function hintStaffReferenceMarkers(frame: HintStaffFrame): HintStaffRefer
 }
 
 /**
- * Full marker layout in definition-scale coordinates: a compact badge to the
- * left of the staff, a short dashed connector and a dot at the staff edge.
- * The labels stay in one narrow column but their vertical positions follow the
- * real C4/G4/C5/G5 staff positions instead of an even detached stack.
+ * Full marker layout in definition-scale coordinates: plain borderless C/G
+ * labels in one narrow column to the left of the staff, a short solid
+ * connector and a dot at the staff edge. Labels follow the real C4/G4/C5/G5
+ * staff positions instead of an even detached stack.
  */
 export function hintStaffReferenceLayout(frame: HintStaffFrame): HintStaffMarkerLayout[] {
   const markers = hintStaffReferenceMarkers(frame)
   const lineSpacing = staffLineSpacing(frame)
   if (markers.length === 0 || lineSpacing <= 0) return []
-  const badgeHeight = lineSpacing * 1.1
-  const badgeWidth = lineSpacing * 1.5
-  const fontSize = lineSpacing * 0.8
-  const connectorGap = lineSpacing * 0.45
-  const badgeRightX = frame.staffStartX - connectorGap
-  const badgeLeftX = badgeRightX - badgeWidth
-  const endpointRadius = lineSpacing * 0.08
-  const connectorWidth = lineSpacing * 0.055
-  const connectorDash = lineSpacing * 0.11
-  const connectorInnerGap = lineSpacing * 0.08
-  const columnWidth = frame.staffStartX + endpointRadius - badgeLeftX
+  const labelHeight = lineSpacing * 0.78
+  const labelWidth = lineSpacing * 1.0
+  const fontSize = lineSpacing * 0.64
+  const connectorGap = lineSpacing * 0.35
+  const labelRightX = frame.staffStartX - connectorGap
+  const labelLeftX = labelRightX - labelWidth
+  const endpointRadius = lineSpacing * 0.065
+  const connectorWidth = lineSpacing * 0.045
+  const columnWidth = frame.staffStartX + endpointRadius - labelLeftX
   return markers.map(marker => ({
     ...marker,
-    badge: {
-      x: badgeLeftX,
-      y: marker.y - badgeHeight / 2,
-      width: badgeWidth,
-      height: badgeHeight,
-      radius: badgeHeight * 0.18,
-      strokeWidth: lineSpacing * 0.045
-    },
     labelBox: {
-      x: (badgeLeftX + badgeRightX) / 2,
+      x: labelLeftX + labelWidth / 2,
       y: marker.y,
+      width: labelWidth,
+      height: labelHeight,
       fontSize
     },
     connector: {
-      x1: badgeRightX,
+      x1: labelRightX,
       y: marker.y,
       x2: frame.staffStartX,
-      width: connectorWidth,
-      dash: connectorDash,
-      gap: connectorInnerGap
+      width: connectorWidth
     },
     endpoint: {
       cx: frame.staffStartX,
@@ -424,6 +487,9 @@ export function buildJianpuHintCells(
 
 // ---- Placement math ------------------------------------------------------
 
+export const HINT_PREFERRED_PLACEMENT_SCALE = 0.8
+export const HINT_MIN_LEGIBLE_SCALE = 0.65
+
 export interface HintRect {
   left: number
   top: number
@@ -432,7 +498,10 @@ export interface HintRect {
 }
 
 export interface PracticeHintPlacementInput {
+  /** Current row/system band. */
   row: HintRect
+  /** Current target note anchor rects to avoid in addition to the row band. */
+  anchors?: readonly HintRect[]
   viewport: { width: number, height: number }
   hint: { width: number, height: number }
   /** Minimum top coordinate (below the sticky header). */
@@ -441,46 +510,115 @@ export interface PracticeHintPlacementInput {
   safeBottom: number
   gap?: number
   margin?: number
+  /** Minimum scale considered comfortably legible. */
+  minScale?: number
 }
 
 export interface PracticeHintPlacement {
   top: number
   left: number
   placement: 'above' | 'below'
+  /** Uniform visual scale applied to the hint card. */
+  scale: number
+  /** Effective visual dimensions after scaling. */
+  width: number
+  height: number
+  /** True when scale is at least minScale. */
+  legible: boolean
+  /** False only when the row covers the whole safe area and a viewport-edge fallback is used. */
+  fitsSafe: boolean
+}
+
+function roundHintPlacement(value: number): number {
+  return Math.round(value * 100) / 100
+}
+
+function unionHintRects(rects: readonly HintRect[]): HintRect {
+  let left = Number.POSITIVE_INFINITY
+  let top = Number.POSITIVE_INFINITY
+  let right = Number.NEGATIVE_INFINITY
+  let bottom = Number.NEGATIVE_INFINITY
+  for (const rect of rects) {
+    if (![rect.left, rect.top, rect.right, rect.bottom].every(Number.isFinite)) continue
+    left = Math.min(left, rect.left)
+    top = Math.min(top, rect.top)
+    right = Math.max(right, rect.right)
+    bottom = Math.max(bottom, rect.bottom)
+  }
+  if (!Number.isFinite(left) || !Number.isFinite(top) || !Number.isFinite(right) || !Number.isFinite(bottom)) {
+    return { left: 0, top: 0, right: 0, bottom: 0 }
+  }
+  return { left, top, right, bottom }
 }
 
 /**
- * Place a fixed hint above or below the current target row without covering
- * it. When both sides fit, the side with more free space wins; if neither fits
- * the hint is clamped inside the safe viewport area on the side with less
- * overlap.
+ * Place a fixed hint strictly above or below the current row + anchor union.
+ *
+ * The hint never overlaps the obstacle: if neither side has room for the full
+ * card, it shrinks uniformly to fit the side with more space (returning the
+ * resulting scale and effective size). `legible` reports whether the scale
+ * stays above the comfortable minimum; the component may scroll the page to
+ * restore a full/legible placement. If the row covers the whole safe area, a
+ * documented viewport-edge fallback still avoids the row (fitsSafe=false).
  */
 export function placePracticeHint(input: PracticeHintPlacementInput): PracticeHintPlacement {
-  const gap = input.gap ?? 8
-  const margin = input.margin ?? 6
+  const gap = Math.max(0, input.gap ?? 8)
+  const margin = Math.max(0, input.margin ?? 6)
+  const minScale = Math.max(0, input.minScale ?? HINT_MIN_LEGIBLE_SCALE)
   const hintWidth = Math.max(0, input.hint.width)
   const hintHeight = Math.max(0, input.hint.height)
-  const bottomLimit = Math.max(input.safeTop, input.viewport.height - input.safeBottom)
-  const aboveTop = input.row.top - gap - hintHeight
-  const belowTop = input.row.bottom + gap
-  const aboveFits = aboveTop >= input.safeTop
-  const belowFits = belowTop + hintHeight <= bottomLimit
-  const aboveSpace = Math.max(0, input.row.top - input.safeTop)
-  const belowSpace = Math.max(0, bottomLimit - input.row.bottom)
+  const viewportWidth = Math.max(0, input.viewport.width)
+  const viewportHeight = Math.max(0, input.viewport.height)
+  const safeTop = Math.max(0, input.safeTop)
+  const bottomLimit = Math.max(safeTop, viewportHeight - Math.max(0, input.safeBottom))
+  const obstacle = unionHintRects([input.row, ...(input.anchors ?? [])])
+  const aboveLimit = Math.min(obstacle.top - gap, bottomLimit)
+  const belowStart = Math.max(obstacle.bottom + gap, safeTop)
+  const aboveSpace = Math.max(0, aboveLimit - safeTop)
+  const belowSpace = Math.max(0, bottomLimit - belowStart)
+  const aboveFits = aboveSpace >= hintHeight
+  const belowFits = belowSpace >= hintHeight
   let placement: 'above' | 'below'
   if (aboveFits && belowFits) placement = aboveSpace >= belowSpace ? 'above' : 'below'
   else if (aboveFits) placement = 'above'
   else if (belowFits) placement = 'below'
   else placement = aboveSpace >= belowSpace ? 'above' : 'below'
-  let top = placement === 'above' ? aboveTop : belowTop
-  top = Math.max(input.safeTop, Math.min(bottomLimit - hintHeight, top))
-  const maxLeft = Math.max(margin, input.viewport.width - margin - hintWidth)
-  const rowCenter = (input.row.left + input.row.right) / 2
-  const left = Math.max(margin, Math.min(maxLeft, rowCenter - hintWidth / 2))
+  let fitsSafe = true
+  let available = placement === 'above' ? aboveSpace : belowSpace
+  if (available <= 0) {
+    // Row covers the safe area: fall back to viewport edges outside the row.
+    fitsSafe = false
+    const rawAbove = Math.max(0, Math.min(obstacle.top - gap, viewportHeight))
+    const rawBelow = Math.max(0, viewportHeight - Math.max(obstacle.bottom + gap, 0))
+    placement = rawAbove >= rawBelow ? 'above' : 'below'
+    available = placement === 'above' ? rawAbove : rawBelow
+  }
+  const rawScale = hintHeight > 0 ? Math.min(1, available / hintHeight) : 1
+  const scale = Math.max(0, Math.floor(rawScale * 1000) / 1000)
+  const width = hintWidth * scale
+  const height = hintHeight * scale
+  let top: number
+  if (placement === 'above') {
+    const limit = fitsSafe ? aboveLimit : Math.min(obstacle.top - gap, viewportHeight)
+    top = limit - height
+    if (fitsSafe) top = Math.max(safeTop, top)
+  } else {
+    const start = fitsSafe ? belowStart : Math.max(obstacle.bottom + gap, 0)
+    top = start
+    if (fitsSafe) top = Math.min(top, bottomLimit - height)
+  }
+  const maxLeft = Math.max(margin, viewportWidth - margin - width)
+  const rowCenter = (obstacle.left + obstacle.right) / 2
+  const left = Math.max(margin, Math.min(maxLeft, rowCenter - width / 2))
   return {
-    top: Math.round(top),
-    left: Math.round(left),
-    placement
+    top: roundHintPlacement(top),
+    left: roundHintPlacement(left),
+    placement,
+    scale,
+    width: roundHintPlacement(width),
+    height: roundHintPlacement(height),
+    legible: scale >= minScale,
+    fitsSafe
   }
 }
 
