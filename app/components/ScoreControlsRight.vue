@@ -20,6 +20,8 @@ const props = defineProps<{
   tool: 'pen' | 'eraser' | null
   canUndo: boolean
   hasAnnotations: boolean
+  /** Fullscreen waterfall mode keeps only transport controls visible. */
+  waterfall?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -117,35 +119,37 @@ const canStop = computed(() => active.value)
       @press="emit('stop')"
     />
 
-    <div class="my-1 h-px w-7 bg-default" />
+    <template v-if="!waterfall">
+      <div class="my-1 h-px w-7 bg-default" />
 
-    <RailButton
-      icon="i-lucide-pencil"
-      label="画笔"
-      :active="tool === 'pen'"
-      test="pen-toggle"
-      @press="emit('pen')"
-    />
-    <RailButton
-      icon="i-lucide-eraser"
-      label="橡皮"
-      :active="tool === 'eraser'"
-      test="eraser-toggle"
-      @press="emit('eraser')"
-    />
-    <RailButton
-      icon="i-lucide-undo-2"
-      label="撤销"
-      :disabled="!canUndo"
-      test="undo-annotation"
-      @press="emit('undo')"
-    />
-    <RailButton
-      icon="i-lucide-trash-2"
-      label="清空"
-      :disabled="!hasAnnotations"
-      test="clear-annotations"
-      @press="emit('clear')"
-    />
+      <RailButton
+        icon="i-lucide-pencil"
+        label="画笔"
+        :active="tool === 'pen'"
+        test="pen-toggle"
+        @press="emit('pen')"
+      />
+      <RailButton
+        icon="i-lucide-eraser"
+        label="橡皮"
+        :active="tool === 'eraser'"
+        test="eraser-toggle"
+        @press="emit('eraser')"
+      />
+      <RailButton
+        icon="i-lucide-undo-2"
+        label="撤销"
+        :disabled="!canUndo"
+        test="undo-annotation"
+        @press="emit('undo')"
+      />
+      <RailButton
+        icon="i-lucide-trash-2"
+        label="清空"
+        :disabled="!hasAnnotations"
+        test="clear-annotations"
+        @press="emit('clear')"
+      />
+    </template>
   </aside>
 </template>

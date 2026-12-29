@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { PracticeSnapshot } from '~/composables/usePractice'
-import { midiLabel, type PracticeTarget } from '~/lib/audio/practice'
+import type { PracticeTarget } from '~/lib/audio/practice'
 import {
   buildWaterfallNotes,
   defaultWaterfallView,
@@ -14,20 +14,24 @@ import {
   waterfallPreviewBeat,
   waterfallStartBeat,
   waterfallViewMetrics,
-  WATERFALL_HIT_LINE_RATIO,
+  WATERFALL_BLACK_KEY_WIDTH_RATIO,
   WATERFALL_LOOKAHEAD_BEATS,
   WATERFALL_PAN_STEP,
   WATERFALL_ZOOM_MAX,
   WATERFALL_ZOOM_MIN,
   WATERFALL_ZOOM_STEP,
   type WaterfallFallingNote,
+  type WaterfallLane,
   type WaterfallViewState
 } from '~/lib/waterfall'
 
 /**
- * 瀑布流练习轨道：只显示高音谱号音符，按半音音高分列成钢琴卷帘式轨道。
- * 未开始前可以横向缩放/平移把轨道对齐到真实 MIDI 键盘；开始后音符按 BPM
- * 下落，当前目标落到判定线或按错音时冻结，按对当前音后才继续。
+ * 全屏瀑布流练习轨道：只显示高音谱号音符，背景只画等宽白键轨道，不画黑键
+ * 轨道/底色；黑键音符仍按真实键盘 x 几何（居中于相邻白键边界、宽度更窄）
+ * 下落。所有下落音符块使用同一颜色；可见文字只有每个 C 音轨底部的半透明小
+ * 标记。屏幕底边就是判定边缘；未开始/暂停时可直接拖动、滚轮/双指缩放、
+ * 方向键与 + - 0 调整横向对齐，Esc 或顶部既有菜单/模式 tab 退出。当前目标
+ * 落到底边或按错音时冻结，按对当前音后才继续。
  */
 const props = defineProps<{
   targets: PracticeTarget[]
@@ -41,14 +45,11 @@ const props = defineProps<{
 const phase = computed(() => props.snapshot?.phase ?? 'idle')
 const listening = computed(() => phase.value === 'listening')
 const wrongPitches = computed(() => props.snapshot?.wrongPitches ?? [])
-const otherNoteCount = computed(() => Math.max(
-  0,
-  props.allNoteCount - props.trebleNoteCount - props.bassNoteCount
-))
 
 const laneRange = computed(() => waterfallLaneRange(props.targets))
 const lanes = computed(() => laneRange.value.lanes)
-const laneCount = computed(() => Math.max(1, lanes.value.length))
+const whiteLanes = computed(() => lanes.value.filter(lane => !lane.black))
+const laneByMidi = computed(() => new Map(lanes.value.map(lane => [lane.midi, lane])))
 const fallingNotes = computed(() => buildWaterfallNotes(props.targets))
 
 const currentTargetIndex = computed(() => {
@@ -61,9 +62,8 @@ const currentTargetIndex = computed(() => {
   return props.targets.length > 0 ? 0 : -1
 })
 const currentTarget = computed<PracticeTarget | null>(() => {
-  if (props.snapshot?.current !== null && props.snapshot?.current !== undefined) {
-    return props.snapshot.current
-  }
+  const snapshotTarget = props.snapshot?.current
+  if (snapshotTarget !== null && snapshotTarget !== undefined) return snapshotTarget
   return props.targets[0] ?? null
 })
 const currentOnset = computed(() => currentTarget.value?.onset ?? null)
@@ -91,11 +91,11 @@ const canAdjust = computed(() => (
 ))
 
 const geometry = computed(() => ({
-  laneCount: laneCount.value,
+  whiteCount: Math.max(1, laneRange.value.whiteCount),
   containerWidth: containerWidth.value
 }))
 const metrics = computed(() => waterfallViewMetrics({
-  laneCount: laneCount.value,
+  whiteCount: Math.max(1, laneRange.value.whiteCount),
   containerWidth: containerWidth.value,
   zoom: view.value.zoom,
   panX: view.value.panX
@@ -104,34 +104,29 @@ const trackStyle = computed(() => ({
   width: `${metrics.value.trackWidth}px`,
   transform: `translate3d(${metrics.value.offsetX}px, 0, 0)`
 }))
-const hitLineY = computed(() => stageHeight.value * WATERFALL_HIT_LINE_RATIO)
-const travelHeight = computed(() => Math.max(24, hitLineY.value - 10))
 
-function laneStyle(lane: { index: number }): Record<string, string> {
+function laneStyle(lane: WaterfallLane): Record<string, string> {
+  const whiteWidth = metrics.value.whiteWidth
   return {
-    left: `${lane.index * metrics.value.laneWidth}px`,
-    width: `${metrics.value.laneWidth}px`
+    left: `${lane.left * whiteWidth}px`,
+    width: `${Math.max(0, lane.width * whiteWidth)}px`
   }
 }
 
 function noteStyle(note: WaterfallFallingNote): Record<string, string> {
-  const laneWidth = metrics.value.laneWidth
+  const lane = laneByMidi.value.get(note.midi)
+  if (lane === undefined) return { display: 'none' }
+  const whiteWidth = metrics.value.whiteWidth
   const relative = note.onset - visualBeat.value
-  const y = hitLineY.value - (relative / WATERFALL_LOOKAHEAD_BEATS) * travelHeight.value
-  const height = Math.min(96, Math.max(14, note.duration * (travelHeight.value / WATERFALL_LOOKAHEAD_BEATS)))
+  const travelHeight = Math.max(24, stageHeight.value - 8)
+  const bottomEdge = stageHeight.value - (relative / WATERFALL_LOOKAHEAD_BEATS) * travelHeight
+  const height = Math.min(96, Math.max(14, note.duration * (travelHeight / WATERFALL_LOOKAHEAD_BEATS)))
   return {
-    left: `${(note.midi - laneRange.value.minMidi) * laneWidth}px`,
-    width: `${Math.max(0, laneWidth)}px`,
-    top: `${y - height / 2}px`,
+    left: `${lane.left * whiteWidth}px`,
+    width: `${Math.max(0, lane.width * whiteWidth)}px`,
+    top: `${bottomEdge - height}px`,
     height: `${height}px`
   }
-}
-
-function noteClass(note: WaterfallFallingNote): string {
-  const isCurrent = note.targetIndex === currentTargetIndex.value
-  if (!isCurrent) return 'bg-sky-600 text-white dark:bg-sky-400 dark:text-neutral-950'
-  if (freezeReason.value === 'wrong') return 'bg-rose-600 text-white dark:bg-rose-400 dark:text-neutral-950'
-  return 'bg-amber-600 text-white dark:bg-amber-400 dark:text-neutral-950'
 }
 
 const visibleNotes = computed(() => {
@@ -145,23 +140,6 @@ const visibleNotes = computed(() => {
     const relative = note.onset - beat
     return relative >= -0.02 && relative <= WATERFALL_LOOKAHEAD_BEATS + 0.05
   })
-})
-
-const statusText = computed(() => {
-  const currentLabel = currentTarget.value?.label ?? '—'
-  if (phase.value === 'starting') return '正在准备输入…'
-  if (phase.value === 'paused') return `已暂停 · 当前目标 ${currentLabel}`
-  if (phase.value === 'error') return props.snapshot?.error ?? '输入不可用'
-  if (phase.value === 'listening') {
-    if (freezeReason.value === 'wrong') {
-      const wrongLabel = wrongPitches.value.map(midiLabel).join(' · ')
-      return `已冻结 · 误按 ${wrongLabel}，等待按下 ${currentLabel}`
-    }
-    if (freezeReason.value === 'waiting') return `已冻结 · 等待按下 ${currentLabel}`
-    return `下落中 · 当前目标 ${currentLabel}`
-  }
-  if (props.targets.length === 0) return '没有高音谱号音符可跟随'
-  return `准备就绪 · 共 ${props.targets.length} 个高音谱号目标（点击右侧开始）`
 })
 
 watch(
@@ -214,6 +192,7 @@ function measure(): void {
 let resizeObserver: ResizeObserver | null = null
 onMounted(() => {
   measure()
+  rootEl.value?.focus({ preventScroll: true })
   if (typeof ResizeObserver !== 'undefined' && stageEl.value !== null) {
     resizeObserver = new ResizeObserver(measure)
     resizeObserver.observe(stageEl.value)
@@ -225,14 +204,6 @@ onBeforeUnmount(() => {
   resizeObserver?.disconnect()
   resizeObserver = null
 })
-
-function updateZoom(value: number): void {
-  view.value = setWaterfallZoom(view.value, value, geometry.value)
-}
-
-function updatePan(value: number): void {
-  view.value = setWaterfallPan(view.value, value, geometry.value)
-}
 
 function nudgeZoom(delta: number): void {
   if (!canAdjust.value) return
@@ -248,17 +219,7 @@ function resetView(): void {
   view.value = defaultWaterfallView()
 }
 
-function onZoomInput(event: Event): void {
-  updateZoom(Number((event.target as HTMLInputElement).value))
-}
-
-function onPanInput(event: Event): void {
-  updatePan(Number((event.target as HTMLInputElement).value))
-}
-
 function onKeydown(event: KeyboardEvent): void {
-  const target = event.target as HTMLElement | null
-  if (target !== null && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return
   if (!canAdjust.value) return
   if (event.key === '+' || event.key === '=') {
     event.preventDefault()
@@ -306,7 +267,7 @@ function beginGesture(): void {
 
 function onPointerDown(event: PointerEvent): void {
   if (!canAdjust.value) return
-  rootEl.value?.focus()
+  rootEl.value?.focus({ preventScroll: true })
   try {
     stageEl.value?.setPointerCapture(event.pointerId)
   } catch {
@@ -369,7 +330,7 @@ function onWheel(event: WheelEvent): void {
 <template>
   <section
     ref="rootEl"
-    class="rounded-lg border border-default bg-default p-2 shadow-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 sm:p-3"
+    class="fixed inset-x-0 top-12 bottom-0 z-40 overflow-hidden bg-default focus:outline-none"
     data-test="waterfall"
     :data-state="stateAttr"
     :data-phase="phase"
@@ -381,9 +342,15 @@ function onWheel(event: WheelEvent): void {
     :data-treble-count="trebleNoteCount"
     :data-bass-count="bassNoteCount"
     :data-all-count="allNoteCount"
-    :data-lane-count="lanes.length"
+    :data-lane-count="whiteLanes.length"
+    :data-key-count="lanes.length"
+    :data-white-count="laneRange.whiteCount"
+    :data-start-white-midi="laneRange.startWhiteMidi"
+    :data-end-white-midi="laneRange.endWhiteMidi"
     :data-min-midi="laneRange.minMidi"
     :data-max-midi="laneRange.maxMidi"
+    :data-black-key-ratio="WATERFALL_BLACK_KEY_WIDTH_RATIO"
+    :data-hit-edge="'bottom'"
     :data-zoom="view.zoom.toFixed(2)"
     :data-pan="Math.round(view.panX)"
     :data-max-pan="Math.round(metrics.maxPan)"
@@ -391,126 +358,10 @@ function onWheel(event: WheelEvent): void {
     tabindex="0"
     @keydown="onKeydown"
   >
-    <div class="flex flex-col gap-1">
-      <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
-        <UIcon
-          name="i-lucide-waves"
-          class="size-4 shrink-0 text-amber-600 dark:text-amber-400"
-        />
-        <span class="text-sm font-semibold text-highlighted">瀑布流模式</span>
-        <span
-          class="rounded bg-elevated px-1.5 py-0.5 text-[11px] text-muted"
-          data-test="waterfall-scope"
-        >仅高音谱号声部</span>
-        <span
-          class="text-xs text-muted"
-          data-test="waterfall-status"
-          aria-live="polite"
-        >{{ statusText }}</span>
-      </div>
-      <p
-        class="text-[11px] leading-relaxed text-muted"
-        data-test="waterfall-coverage"
-      >
-        高音谱号 {{ trebleNoteCount }} 音参与；低音谱号 {{ bassNoteCount }} 音不参与（混合谱号曲谱只跟随高音谱号音符）<span v-if="otherNoteCount > 0">
-          ；其他谱号 {{ otherNoteCount }} 音不参与
-        </span>。
-      </p>
-      <div
-        class="flex flex-wrap items-center gap-1.5 text-xs"
-        data-test="waterfall-controls"
-      >
-        <span class="text-muted">键盘对齐</span>
-        <button
-          type="button"
-          class="grid size-6 place-items-center rounded border border-default text-muted hover:bg-elevated hover:text-default disabled:pointer-events-none disabled:opacity-40"
-          aria-label="横向缩小"
-          data-test="waterfall-zoom-out"
-          :disabled="!canAdjust || view.zoom <= WATERFALL_ZOOM_MIN"
-          @click="nudgeZoom(-WATERFALL_ZOOM_STEP)"
-        >
-          −
-        </button>
-        <input
-          type="range"
-          class="h-6 w-24 accent-amber-600 disabled:opacity-40 sm:w-32"
-          aria-label="横向缩放"
-          data-test="waterfall-zoom"
-          :min="WATERFALL_ZOOM_MIN"
-          :max="WATERFALL_ZOOM_MAX"
-          :step="WATERFALL_ZOOM_STEP"
-          :value="view.zoom"
-          :disabled="!canAdjust"
-          @input="onZoomInput"
-        >
-        <button
-          type="button"
-          class="grid size-6 place-items-center rounded border border-default text-muted hover:bg-elevated hover:text-default disabled:pointer-events-none disabled:opacity-40"
-          aria-label="横向放大"
-          data-test="waterfall-zoom-in"
-          :disabled="!canAdjust || view.zoom >= WATERFALL_ZOOM_MAX"
-          @click="nudgeZoom(WATERFALL_ZOOM_STEP)"
-        >
-          +
-        </button>
-        <span
-          class="w-10 text-right tabular-nums text-muted"
-          data-test="waterfall-zoom-value"
-        >{{ Math.round(view.zoom * 100) }}%</span>
-        <button
-          type="button"
-          class="grid size-6 place-items-center rounded border border-default text-muted hover:bg-elevated hover:text-default disabled:pointer-events-none disabled:opacity-40"
-          aria-label="向左平移"
-          data-test="waterfall-pan-left"
-          :disabled="!canAdjust || view.panX <= -metrics.maxPan"
-          @click="nudgePan(-WATERFALL_PAN_STEP)"
-        >
-          ←
-        </button>
-        <input
-          type="range"
-          class="h-6 w-24 accent-amber-600 disabled:opacity-40 sm:w-32"
-          aria-label="横向平移"
-          data-test="waterfall-pan"
-          :min="-metrics.maxPan"
-          :max="metrics.maxPan"
-          step="1"
-          :value="view.panX"
-          :disabled="!canAdjust"
-          @input="onPanInput"
-        >
-        <button
-          type="button"
-          class="grid size-6 place-items-center rounded border border-default text-muted hover:bg-elevated hover:text-default disabled:pointer-events-none disabled:opacity-40"
-          aria-label="向右平移"
-          data-test="waterfall-pan-right"
-          :disabled="!canAdjust || view.panX >= metrics.maxPan"
-          @click="nudgePan(WATERFALL_PAN_STEP)"
-        >
-          →
-        </button>
-        <button
-          type="button"
-          class="rounded border border-default px-2 py-1 text-[11px] text-muted hover:bg-elevated hover:text-default"
-          data-test="waterfall-reset"
-          @click="resetView"
-        >
-          重置
-        </button>
-      </div>
-      <p
-        class="text-[11px] leading-relaxed text-muted"
-        data-test="waterfall-help"
-      >
-        未开始或暂停时：拖动轨道或方向键平移，滚轮 / Ctrl+滚轮 / + - 缩放，0 重置。开始后音符落到判定线或按错音会冻结，按对当前音才继续。
-      </p>
-    </div>
-
     <div
       ref="stageEl"
-      class="relative mt-2 touch-none select-none overflow-hidden rounded-md border border-default bg-elevated/40"
+      class="relative h-full w-full touch-none select-none overflow-hidden"
       data-test="waterfall-stage"
-      :style="{ height: 'clamp(300px, 60dvh, 620px)' }"
       @pointerdown="onPointerDown"
       @pointermove="onPointerMove"
       @pointerup="onPointerUp"
@@ -524,27 +375,31 @@ function onWheel(event: WheelEvent): void {
         data-test="waterfall-track"
       >
         <div
-          v-for="lane in lanes"
+          v-for="lane in whiteLanes"
           :key="lane.midi"
-          class="absolute inset-y-0 border-r border-default/50"
-          :class="lane.black ? 'bg-neutral-900/10 dark:bg-black/35' : 'bg-default/70 dark:bg-white/5'"
+          class="absolute inset-y-0 border-r border-neutral-300/70 bg-white dark:border-neutral-700 dark:bg-neutral-200"
           :style="laneStyle(lane)"
           data-test="waterfall-lane"
           :data-midi="lane.midi"
           :data-label="lane.label"
-          :data-black="lane.black ? 'true' : 'false'"
+          :data-black="'false'"
+          :data-key-kind="'white'"
+          :data-left="lane.left.toFixed(4)"
+          :data-width="lane.width.toFixed(4)"
+          :data-white-index="lane.whiteIndex"
         >
           <span
-            v-if="lane.midi % 12 === 0 && metrics.laneWidth >= 24"
-            class="pointer-events-none absolute inset-x-0 bottom-1 text-center text-[10px] text-muted"
+            v-if="lane.midi % 12 === 0"
+            class="pointer-events-none absolute inset-x-0 bottom-1 select-none text-center text-[10px] leading-none font-medium text-neutral-500 opacity-60 dark:text-neutral-400"
+            data-test="waterfall-c-label"
+            :data-midi="lane.midi"
           >{{ lane.label }}</span>
         </div>
 
         <div
           v-for="note in visibleNotes"
           :key="note.id"
-          class="pointer-events-none absolute z-[2] flex items-center justify-center overflow-hidden rounded-[4px] text-[10px] font-semibold leading-none shadow-sm ring-1 ring-black/10 dark:ring-white/10"
-          :class="noteClass(note)"
+          class="pointer-events-none absolute z-[2] rounded-[4px] bg-amber-500 shadow-sm ring-1 ring-black/10 dark:bg-amber-400 dark:ring-white/10"
           :style="noteStyle(note)"
           data-test="waterfall-note"
           :data-midi="note.midi"
@@ -552,26 +407,14 @@ function onWheel(event: WheelEvent): void {
           :data-onset="note.onset"
           :data-target-index="note.targetIndex"
           :data-current="note.targetIndex === currentTargetIndex ? 'true' : 'false'"
-        >
-          <span v-if="metrics.laneWidth >= 18">{{ note.label }}</span>
-        </div>
+        />
       </div>
 
       <div
         v-if="lanes.length === 0"
-        class="absolute inset-0 grid place-items-center px-6 text-center text-sm text-muted"
+        class="absolute inset-0"
         data-test="waterfall-empty"
-      >
-        这份曲谱没有高音谱号（G 谱号）音符，瀑布流模式不会显示低音谱号声部。
-      </div>
-
-      <div
-        class="pointer-events-none absolute inset-x-0 z-10"
-        :style="{ top: `${hitLineY}px` }"
-        data-test="waterfall-hitline"
-      >
-        <div class="h-0.5 bg-amber-600/80 dark:bg-amber-400/80" />
-      </div>
+      />
     </div>
   </section>
 </template>

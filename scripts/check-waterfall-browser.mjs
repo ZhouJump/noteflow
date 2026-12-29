@@ -3,12 +3,14 @@
  *
  *   node scripts/check-waterfall-browser.mjs [--url http://127.0.0.1:3000]
  *
- * Imports a two-staff MusicXML fixture (treble C5–F5 on staff 1, bass
- * C3/E3/G3 on staff 2), opens 瀑布流模式 from the ⋯ menu, verifies only
- * treble notes/lanes appear, exercises horizontal zoom/pan (buttons, slider,
- * keyboard, reset), starts practice with the fake MIDI keyboard, and checks
- * miss-freeze waiting, wrong-key freeze, correct-key resume, pause/resume and
- * stop, then exits waterfall mode and confirms the score returns.
+ * Imports a two-staff MusicXML fixture (treble C5, C#5, D5, E5 on staff 1,
+ * bass C3/E3/G3 on staff 2), opens 瀑布流模式 from the ⋯ menu, verifies the
+ * immersive fullscreen track has no visible text/controls/judgment line, uses
+ * real piano-key geometry (equal white keys, narrower centered black keys),
+ * supports direct manipulation (drag, wheel, keyboard reset/zoom/pan), starts
+ * practice with fake MIDI, checks miss/wrong freeze at the bottom screen edge,
+ * correct-key resume including a black-key note width, pause/resume/stop, and
+ * exits via existing menu item, Escape, and top mode tab.
  * Report written to reference/artifacts/m11/waterfall-browser.run.json.
  */
 
@@ -44,15 +46,15 @@ const fixturePath = path.join(workDir, 'waterfall.musicxml')
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 
 function writeFixture() {
-  const note = (step, octave, staff) => `      <note>
-        <pitch><step>${step}</step><octave>${octave}</octave></pitch>
+  const note = (step, octave, staff, alter = 0) => `      <note>
+        <pitch><step>${step}</step>${alter === 0 ? '' : `<alter>${alter}</alter>`}<octave>${octave}</octave></pitch>
         <duration>1</duration>
         <voice>${staff}</voice>
         <type>quarter</type>
         <staff>${staff}</staff>
       </note>`
-  const right = [['C', 5], ['D', 5], ['E', 5], ['F', 5]]
-    .map(([step, octave]) => note(step, octave, 1)).join('\n')
+  const right = [['C', 5, 0], ['C', 5, 1], ['D', 5, 0], ['E', 5, 0]]
+    .map(([step, octave, alter]) => note(step, octave, 1, alter)).join('\n')
   const left = [['C', 3], ['E', 3], ['G', 3], ['C', 3]]
     .map(([step, octave]) => note(step, octave, 2)).join('\n')
   const xml = `<?xml version="1.0" encoding="UTF-8"?>
@@ -231,17 +233,52 @@ async function clickMenuItem(label) {
 const waterfallState = () => evaluate(`(() => {
   const root = document.querySelector('[data-test="waterfall"]')
   if (!root) return null
+  const rectOf = el => {
+    const r = el.getBoundingClientRect()
+    return {
+      left: r.left,
+      top: r.top,
+      right: r.right,
+      bottom: r.bottom,
+      width: r.width,
+      height: r.height,
+      centerX: (r.left + r.right) / 2,
+      centerY: (r.top + r.bottom) / 2
+    }
+  }
+  const stage = root.querySelector('[data-test="waterfall-stage"]')
   const notes = [...root.querySelectorAll('[data-test="waterfall-note"]')].map(el => ({
     midi: Number(el.getAttribute('data-midi')),
     current: el.getAttribute('data-current') === 'true',
-    label: el.getAttribute('data-label') ?? '',
     targetIndex: Number(el.getAttribute('data-target-index')),
-    rect: (() => {
-      const r = el.getBoundingClientRect()
-      return { top: r.top, bottom: r.bottom, left: r.left, right: r.right, centerY: (r.top + r.bottom) / 2 }
-    })()
+    rect: rectOf(el),
+    background: getComputedStyle(el).backgroundColor,
+    className: typeof el.className === 'string' ? el.className : ''
   }))
-  const hitline = root.querySelector('[data-test="waterfall-hitline"]')?.getBoundingClientRect()
+  const lanes = [...root.querySelectorAll('[data-test="waterfall-lane"]')].map(el => ({
+    midi: Number(el.getAttribute('data-midi')),
+    kind: el.getAttribute('data-key-kind') ?? '',
+    black: el.getAttribute('data-black') === 'true',
+    leftUnits: Number(el.getAttribute('data-left')),
+    widthUnits: Number(el.getAttribute('data-width')),
+    whiteIndex: Number(el.getAttribute('data-white-index')),
+    rect: rectOf(el)
+  }))
+  const cLabels = [...root.querySelectorAll('[data-test="waterfall-c-label"]')].map((el) => {
+    const lane = el.closest('[data-test="waterfall-lane"]')
+    const style = getComputedStyle(el)
+    return {
+      midi: Number(el.getAttribute('data-midi')),
+      text: (el.textContent ?? '').trim(),
+      fontSize: Number.parseFloat(style.fontSize),
+      opacity: Number(style.opacity),
+      rect: rectOf(el),
+      laneRect: lane ? rectOf(lane) : null
+    }
+  })
+  const clone = root.cloneNode(true)
+  for (const label of clone.querySelectorAll('[data-test="waterfall-c-label"]')) label.remove()
+  const textWithoutLabels = (clone.textContent ?? '').trim()
   return {
     state: root.getAttribute('data-state'),
     phase: root.getAttribute('data-phase'),
@@ -254,25 +291,50 @@ const waterfallState = () => evaluate(`(() => {
     bassCount: Number(root.getAttribute('data-bass-count')),
     allCount: Number(root.getAttribute('data-all-count')),
     laneCount: Number(root.getAttribute('data-lane-count')),
+    keyCount: Number(root.getAttribute('data-key-count')),
+    whiteCount: Number(root.getAttribute('data-white-count')),
+    startWhiteMidi: Number(root.getAttribute('data-start-white-midi')),
+    endWhiteMidi: Number(root.getAttribute('data-end-white-midi')),
     minMidi: Number(root.getAttribute('data-min-midi')),
     maxMidi: Number(root.getAttribute('data-max-midi')),
+    blackKeyRatio: Number(root.getAttribute('data-black-key-ratio')),
+    hitEdge: root.getAttribute('data-hit-edge'),
     zoom: Number(root.getAttribute('data-zoom')),
     pan: Number(root.getAttribute('data-pan')),
     maxPan: Number(root.getAttribute('data-max-pan')),
     visualBeat: Number(root.getAttribute('data-visual-beat')),
-    lanes: [...root.querySelectorAll('[data-test="waterfall-lane"]')].map(el => ({
-      midi: Number(el.getAttribute('data-midi')),
-      label: el.getAttribute('data-label') ?? '',
-      black: el.getAttribute('data-black') === 'true'
-    })),
+    rect: rectOf(root),
+    stageRect: stage ? rectOf(stage) : null,
+    laneElements: lanes,
     notes,
-    hitlineY: hitline ? (hitline.top + hitline.bottom) / 2 : null,
-    status: root.querySelector('[data-test="waterfall-status"]')?.textContent?.trim() ?? '',
-    coverage: root.querySelector('[data-test="waterfall-coverage"]')?.textContent?.trim() ?? '',
-    scope: root.querySelector('[data-test="waterfall-scope"]')?.textContent?.trim() ?? '',
-    zoomValue: root.querySelector('[data-test="waterfall-zoom-value"]')?.textContent?.trim() ?? ''
+    innerText: (root.innerText ?? '').trim(),
+    textWithoutLabels,
+    cLabels,
+    controlsCount: root.querySelectorAll('button, input, select, textarea, [role="button"], label').length,
+    removedHooks: ['waterfall-controls', 'waterfall-status', 'waterfall-coverage', 'waterfall-help',
+      'waterfall-hitline', 'waterfall-zoom', 'waterfall-pan', 'waterfall-reset', 'waterfall-scope']
+      .filter(hook => root.querySelector('[data-test="' + hook + '"]') !== null),
+    hasHitline: Boolean(root.querySelector('[data-test="waterfall-hitline"]')),
+    computedPosition: getComputedStyle(root).position,
+    nodeName: root.nodeName,
+    childElementCount: [...root.querySelectorAll('*')].length
   }
 })()`)
+
+async function dispatchWaterfallKey(key) {
+  return evaluate(`(() => {
+    const root = document.querySelector('[data-test="waterfall"]')
+    root?.focus({ preventScroll: true })
+    const event = new KeyboardEvent('keydown', { key: ${JSON.stringify(key)}, bubbles: true, cancelable: true })
+    root?.dispatchEvent(event)
+    return event.defaultPrevented
+  })()`)
+}
+
+async function resetWaterfallView() {
+  await dispatchWaterfallKey('0')
+  await sleep(120)
+}
 
 await send('Runtime.enable')
 await send('DOM.enable')
@@ -315,6 +377,10 @@ const check = (label, ok, detail = '') => {
   return ok
 }
 
+function closeTo(actual, expected, tolerance) {
+  return Number.isFinite(actual) && Math.abs(actual - expected) <= tolerance
+}
+
 let report
 const started = Date.now()
 try {
@@ -345,86 +411,152 @@ try {
 
   await clickMenuItem('瀑布流模式')
   await waitFor(() => evaluate('Boolean(document.querySelector(\'[data-test="waterfall"]\'))'), 8_000, 'waterfall visible')
+  await sleep(250)
   const initial = await waterfallState()
-  const laneMidis = initial?.lanes.map(lane => lane.midi) ?? []
-  const initialNotes = initial?.notes ?? []
+  const initialNoteBackground = initial?.notes[0]?.background ?? ''
+  const whiteLanes = (initial?.laneElements ?? []).filter(lane => !lane.black).sort((a, b) => a.rect.left - b.rect.left)
+  const blackLaneElements = (initial?.laneElements ?? []).filter(lane => lane.black)
+  const whiteWidth = whiteLanes[0]?.rect.width ?? 0
+  const whiteGap = whiteLanes.length >= 2 ? whiteLanes[1].rect.left - whiteLanes[0].rect.left : 0
+  const whiteWidthsEqual = whiteLanes.every(lane => closeTo(lane.rect.width, whiteWidth, 0.75))
+  const whitePositionsContiguous = whiteLanes.every((lane, index) => closeTo(lane.rect.left, whiteLanes[0].rect.left + index * whiteGap, 0.75))
+  const currentNote = initial?.notes.find(note => note.current) ?? null
+  const cLabel = initial?.cLabels[0] ?? null
   check(
-    '菜单进入瀑布流模式并只显示高音谱号音轨',
+    '瀑布流全屏只有 C 音轨底部半透明小标记文字，没有其他文字、控件或判定线',
+    initial !== null
+    && initial.computedPosition === 'fixed'
+    && initial.rect.left <= 1
+    && closeTo(initial.rect.right, 390, 1)
+    && closeTo(initial.rect.bottom, 844, 1)
+    && initial.rect.top <= 80
+    && initial.stageRect !== null
+    && closeTo(initial.stageRect.width, initial.rect.width, 1)
+    && closeTo(initial.stageRect.height, initial.rect.height, 1)
+    && initial.textWithoutLabels === ''
+    && initial.cLabels.length === 1
+    && cLabel !== null
+    && cLabel.midi === 72
+    && cLabel.text === 'C5'
+    && cLabel.fontSize <= 12
+    && cLabel.opacity <= 0.7
+    && cLabel.laneRect !== null
+    && closeTo(cLabel.rect.centerX, cLabel.laneRect.centerX, 1.5)
+    && cLabel.laneRect.bottom - cLabel.rect.bottom <= 12
+    && initial.controlsCount === 0
+    && initial.removedHooks.length === 0
+    && initial.hasHitline === false
+    && initial.hitEdge === 'bottom'
+    && !(await evaluate('Boolean(document.querySelector(\'[data-test="practice-panel"]\'))'))
+    && !(await evaluate('Boolean(document.querySelector(\'[data-test="score-surface"]\'))')),
+    `rect=${Math.round(initial?.rect.left)}-${Math.round(initial?.rect.right)} x ${Math.round(initial?.rect.top)}-${Math.round(initial?.rect.bottom)} labels=${initial?.cLabels.map(label => `${label.text}:${label.fontSize}px/op${label.opacity}@x${Math.round(label.rect.centerX)}/bottom${Math.round(label.rect.bottom)}`).join(',')} otherText=${JSON.stringify(initial?.textWithoutLabels)} controls=${initial?.controlsCount} removed=${initial?.removedHooks.join(',')} hitline=${initial?.hasHitline}`
+  )
+
+  check(
+    '瀑布流使用白键等宽轨道，黑键不画轨道/底色，黑键音符稍后按真实键盘位置下落',
     initial !== null
     && initial.state === 'idle'
     && initial.total === 4
     && initial.trebleCount === 4
     && initial.bassCount === 4
     && initial.allCount === 8
-    && initial.laneCount === 6
     && initial.minMidi === 72
-    && initial.maxMidi === 77
-    && laneMidis.join(',') === '72,73,74,75,76,77'
-    && !laneMidis.includes(48)
-    && !laneMidis.includes(52)
-    && !laneMidis.includes(55)
-    && initialNotes.length > 0
-    && initialNotes.every(note => note.midi >= 72 && note.midi <= 77)
+    && initial.maxMidi === 76
+    && initial.whiteCount === 3
+    && initial.startWhiteMidi === 72
+    && initial.endWhiteMidi === 76
+    && initial.laneCount === 3
+    && initial.keyCount === 5
+    && initial.blackKeyRatio === 0.62
+    && whiteLanes.map(lane => lane.midi).join(',') === '72,74,76'
+    && blackLaneElements.length === 0
+    && initial.laneElements.length === 3
+    && whiteLanes.every(lane => lane.leftUnits === lane.whiteIndex && lane.widthUnits === 1)
+    && whiteLanes.every(lane => lane.kind === 'white')
+    && whiteWidthsEqual
+    && whitePositionsContiguous
     && initial.currentMidi === '72'
-    && initial.scope.includes('仅高音谱号')
-    && initial.coverage.includes('低音谱号 4 音不参与')
-    && !(await evaluate('Boolean(document.querySelector(\'[data-test="score-surface"]\'))')),
-    `state=${initial?.state} lanes=${laneMidis.join(',')} notes=${initialNotes.map(note => note.label).join(',')} coverage=${initial?.coverage}`
+    && initial.notes.length > 0
+    && initial.notes.every(note => note.midi >= 72 && note.midi <= 76)
+    && initial.notes.every(note => note.background === initialNoteBackground)
+    && initialNoteBackground !== ''
+    && !initial.laneElements.some(lane => [48, 52, 55].includes(lane.midi))
+    && currentNote !== null
+    && currentNote.midi === 72
+    && closeTo(currentNote.rect.left, whiteLanes[0].rect.left, 1)
+    && closeTo(currentNote.rect.width, whiteWidth, 1),
+    `whites=${whiteLanes.map(lane => `${lane.midi}@${Math.round(lane.rect.left)}+${lane.rect.width.toFixed(1)}`).join(' ')} blackLanes=${blackLaneElements.length} whiteWidth=${whiteWidth.toFixed(1)} note=${currentNote?.rect.left}/${currentNote?.rect.width} bg=${initialNoteBackground}`
   )
-  await screenshot('waterfall-menu-enter.png')
+  await screenshot('waterfall-fullscreen-idle.png')
 
   const zoomStart = initial?.zoom ?? 0
   const panStart = initial?.pan ?? 0
-  await click('[data-test="waterfall-zoom-in"]')
-  await sleep(120)
-  const afterZoomIn = await waterfallState()
-  await click('[data-test="waterfall-pan-right"]')
-  await sleep(120)
-  const afterPanRight = await waterfallState()
+  await dispatchWaterfallKey('+')
+  await sleep(100)
+  const afterKeyZoom = await waterfallState()
+  await dispatchWaterfallKey('ArrowRight')
+  await sleep(100)
+  const afterKeyPan = await waterfallState()
   await evaluate(`(() => {
-    const root = document.querySelector('[data-test="waterfall"]')
-    root?.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true }))
-    root?.dispatchEvent(new KeyboardEvent('keydown', { key: '+', bubbles: true, cancelable: true }))
+    const stage = document.querySelector('[data-test="waterfall-stage"]')
+    if (!stage) return false
+    const event = new WheelEvent('wheel', { deltaY: -120, ctrlKey: true, bubbles: true, cancelable: true })
+    stage.dispatchEvent(event)
+    return event.defaultPrevented
   })()`)
-  await sleep(150)
-  const afterKeys = await waterfallState()
-  await evaluate(`(() => {
-    const zoom = document.querySelector('[data-test="waterfall-zoom"]')
-    if (zoom) {
-      zoom.value = '2'
-      zoom.dispatchEvent(new Event('input', { bubbles: true }))
-    }
-    const pan = document.querySelector('[data-test="waterfall-pan"]')
-    if (pan) {
-      pan.value = '80'
-      pan.dispatchEvent(new Event('input', { bubbles: true }))
-    }
+  await sleep(100)
+  const afterWheelZoom = await waterfallState()
+  await resetWaterfallView()
+  const afterWheelPanProbe = await evaluate(`(() => {
+    const stage = document.querySelector('[data-test="waterfall-stage"]')
+    if (!stage) return false
+    stage.dispatchEvent(new WheelEvent('wheel', { deltaY: 80, bubbles: true, cancelable: true }))
+    return true
   })()`)
-  await sleep(150)
-  const afterSlider = await waterfallState()
-  await click('[data-test="waterfall-reset"]')
-  await sleep(150)
+  await sleep(100)
+  const afterWheelPan = await waterfallState()
+  await resetWaterfallView()
+  const afterDrag = await evaluate(`(() => {
+    const stage = document.querySelector('[data-test="waterfall-stage"]')
+    if (!stage) return null
+    const opts = { bubbles: true, cancelable: true, pointerId: 7, pointerType: 'mouse', isPrimary: true }
+    stage.dispatchEvent(new PointerEvent('pointerdown', { ...opts, clientX: 180, clientY: 400 }))
+    stage.dispatchEvent(new PointerEvent('pointermove', { ...opts, clientX: 235, clientY: 400 }))
+    stage.dispatchEvent(new PointerEvent('pointerup', { ...opts, clientX: 235, clientY: 400 }))
+    return true
+  })()`)
+  await sleep(120)
+  const afterDragState = await waterfallState()
+  await resetWaterfallView()
   const afterReset = await waterfallState()
+  const transportHit = await evaluate(`(() => {
+    const button = document.querySelector('[data-test="transport-toggle"]')
+    if (!button) return null
+    const rect = button.getBoundingClientRect()
+    const hit = document.elementFromPoint((rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2)
+    return hit !== null && (hit === button || button.contains(hit))
+  })()`)
   check(
-    '瀑布流横向缩放与平移支持按钮、键盘、滑杆与重置',
+    '无控件时仍可拖拽、滚轮、键盘缩放平移并重置，右侧既有播放控制可点',
     zoomStart === 1
     && panStart === 0
-    && afterZoomIn !== null
-    && afterZoomIn.zoom > zoomStart
-    && afterZoomIn.zoomValue.endsWith('%')
-    && afterPanRight !== null
-    && afterPanRight.pan > 0
-    && afterKeys !== null
-    && afterKeys.zoom > afterZoomIn.zoom
-    && afterKeys.pan < afterPanRight.pan
-    && afterSlider !== null
-    && afterSlider.zoom === 2
-    && afterSlider.pan === 80
-    && afterSlider.maxPan > 0
+    && afterKeyZoom !== null
+    && afterKeyZoom.zoom === 1.25
+    && afterKeyPan !== null
+    && afterKeyPan.pan === 32
+    && afterWheelZoom !== null
+    && afterWheelZoom.zoom === 1.5
+    && afterWheelPanProbe === true
+    && afterWheelPan !== null
+    && afterWheelPan.pan > 0
+    && afterDrag === true
+    && afterDragState !== null
+    && closeTo(afterDragState.pan, 55, 2)
     && afterReset !== null
     && afterReset.zoom === 1
-    && afterReset.pan === 0,
-    `start=${zoomStart}/${panStart} zoom=${afterZoomIn?.zoom} pan=${afterPanRight?.pan} keys=${afterKeys?.zoom}/${afterKeys?.pan} slider=${afterSlider?.zoom}/${afterSlider?.pan} reset=${afterReset?.zoom}/${afterReset?.pan}`
+    && afterReset.pan === 0
+    && transportHit === true,
+    `start=${zoomStart}/${panStart} key=${afterKeyZoom?.zoom}/${afterKeyPan?.pan} wheel=${afterWheelZoom?.zoom}/${afterWheelPan?.pan} drag=${afterDragState?.pan} reset=${afterReset?.zoom}/${afterReset?.pan} transportHit=${transportHit}`
   )
 
   await click('[data-test="transport-toggle"]')
@@ -435,30 +567,33 @@ try {
   const frozenWaiting = await waitFor(async () => {
     const state = await waterfallState()
     return state?.frozen === 'true' && state.freezeReason === 'waiting' ? state : null
-  }, 12_000, 'waterfall miss freeze at hit line')
+  }, 12_000, 'waterfall miss freeze at bottom edge')
   const waitingBeat = frozenWaiting?.visualBeat ?? Number.NaN
-  await sleep(650)
+  await sleep(600)
   const stillWaiting = await waterfallState()
-  const currentAtLine = stillWaiting?.notes.find(note => note.current) ?? null
+  const waitingNote = stillWaiting?.notes.find(note => note.current) ?? null
   check(
-    '漏按目标时瀑布流冻结在判定线等待且不越过当前音',
+    '漏按目标时瀑布流冻结在屏幕底边等待且不越过当前音',
     frozenWaiting !== null
+    && frozenWaiting.state === 'frozen'
     && frozenWaiting.position === 0
     && frozenWaiting.currentMidi === '72'
-    && frozenWaiting.status.includes('等待按下 C5')
+    && frozenWaiting.hitEdge === 'bottom'
+    && frozenWaiting.hasHitline === false
     && stillWaiting !== null
     && stillWaiting.position === 0
-    && Math.abs((stillWaiting.visualBeat) - waitingBeat) < 0.002
+    && closeTo(stillWaiting.visualBeat, waitingBeat, 0.002)
     && stillWaiting.visualBeat <= 0.002
     && stillWaiting.frozen === 'true'
     && stillWaiting.freezeReason === 'waiting'
-    && currentAtLine !== null
-    && currentAtLine.midi === 72
-    && stillWaiting.hitlineY !== null
-    && Math.abs(currentAtLine.rect.centerY - stillWaiting.hitlineY) <= 6,
-    `waitBeat=${waitingBeat} nowBeat=${stillWaiting?.visualBeat} pos=${stillWaiting?.position} current=${currentAtLine?.label} center=${currentAtLine?.rect.centerY} line=${stillWaiting?.hitlineY} status=${stillWaiting?.status}`
+    && waitingNote !== null
+    && waitingNote.midi === 72
+    && closeTo(waitingNote.rect.bottom, stillWaiting.stageRect?.bottom ?? Number.NaN, 2)
+    && closeTo(waitingNote.rect.bottom, 844, 2)
+    && !(await evaluate('Boolean(document.querySelector(\'[data-test="practice-panel"]\'))')),
+    `waitBeat=${waitingBeat} now=${stillWaiting?.visualBeat} pos=${stillWaiting?.position} noteBottom=${waitingNote?.rect.bottom} stageBottom=${stillWaiting?.stageRect?.bottom} viewport=844`
   )
-  await screenshot('waterfall-frozen-waiting.png')
+  await screenshot('waterfall-frozen-bottom.png')
 
   await evaluate('window.__sendMidi(74)')
   const wrongFreeze = await waitFor(async () => {
@@ -466,37 +601,55 @@ try {
     return state?.freezeReason === 'wrong' ? state : null
   }, 5_000, 'waterfall wrong-key freeze')
   const wrongBeat = wrongFreeze?.visualBeat ?? Number.NaN
-  await sleep(500)
+  await sleep(450)
   const stillWrong = await waterfallState()
+  const wrongNote = stillWrong?.notes.find(note => note.current) ?? null
   check(
-    '按错音立即冻结并等待当前目标，不推进进度',
+    '按错音立即在底边冻结并等待当前目标，不推进进度',
     wrongFreeze !== null
     && wrongFreeze.frozen === 'true'
+    && wrongFreeze.state === 'frozen'
     && wrongFreeze.position === 0
     && wrongFreeze.currentMidi === '72'
-    && wrongFreeze.status.includes('误按 D5')
-    && wrongFreeze.status.includes('等待按下 C5')
     && stillWrong !== null
     && stillWrong.position === 0
-    && Math.abs(stillWrong.visualBeat - wrongBeat) < 0.002,
-    `status=${wrongFreeze?.status} beat=${wrongBeat}→${stillWrong?.visualBeat} pos=${stillWrong?.position}`
+    && closeTo(stillWrong.visualBeat, wrongBeat, 0.002)
+    && wrongNote !== null
+    && wrongNote.midi === 72
+    && closeTo(wrongNote.rect.bottom, stillWrong.stageRect?.bottom ?? Number.NaN, 2)
+    && wrongNote.background === initialNoteBackground,
+    `beat=${wrongBeat}→${stillWrong?.visualBeat} pos=${stillWrong?.position} bottom=${wrongNote?.rect.bottom} bg=${wrongNote?.background} initialBg=${initialNoteBackground}`
   )
   await screenshot('waterfall-frozen-wrong.png')
 
   await evaluate('window.__sendMidi(72)')
   const advanced = await waitFor(async () => {
     const state = await waterfallState()
-    return state?.position === 1 && state.currentMidi === '74' && state.freezeReason !== 'wrong' ? state : null
+    return state?.position === 1 && state.currentMidi === '73' && state.freezeReason !== 'wrong' ? state : null
   }, 8_000, 'waterfall resume after correct key')
+  const advancedNote = advanced?.notes.find(note => note.current) ?? null
+  const whiteWidthAdvanced = advanced?.stageRect && advanced.whiteCount > 0
+    ? (Math.min(390, advanced.rect.width) / advanced.whiteCount) * advanced.zoom
+    : 0
+  const boundary73 = whiteLanes[0].rect.left + whiteGap
+  const advancedBlackLanes = (advanced?.laneElements ?? []).filter(lane => lane.black)
   check(
-    '按对当前目标后冻结解除并推进到下一个高音谱号音',
+    '按对当前目标后冻结解除并推进到下一个高音谱号音（黑键音符无独立轨道但按真实键盘居中变窄下落）',
     advanced !== null
     && advanced.total === 4
     && advanced.position === 1
-    && advanced.currentMidi === '74'
+    && advanced.currentMidi === '73'
     && advanced.frozen === 'false'
-    && advanced.status.includes('D5'),
-    `pos=${advanced?.position} current=${advanced?.currentMidi} state=${advanced?.state} status=${advanced?.status}`
+    && advancedBlackLanes.length === 0
+    && advanced.laneElements.length === 3
+    && advancedNote !== null
+    && advancedNote.midi === 73
+    && closeTo(advancedNote.rect.width, whiteWidthAdvanced * 0.62, 1.5)
+    && advancedNote.rect.width < whiteWidthAdvanced * 0.8
+    && closeTo(advancedNote.rect.centerX, boundary73, 1)
+    && closeTo(advancedNote.rect.left, boundary73 - advancedNote.rect.width / 2, 1)
+    && advancedNote.background === initialNoteBackground,
+    `pos=${advanced?.position} current=${advanced?.currentMidi} note=${advancedNote?.rect.left.toFixed(1)}/${advancedNote?.rect.width.toFixed(1)} center=${advancedNote?.rect.centerX.toFixed(1)} boundary=${boundary73} blackLanes=${advancedBlackLanes.length} white=${whiteWidthAdvanced.toFixed(1)} bg=${advancedNote?.background}`
   )
 
   await click('[data-test="transport-toggle"]')
@@ -523,30 +676,45 @@ try {
     && paused.frozen === 'false'
     && paused.position === 1
     && pausedStill !== null
-    && Math.abs(pausedStill.visualBeat - pausedBeat) < 0.002
+    && closeTo(pausedStill.visualBeat, pausedBeat, 0.002)
     && stopped !== null
     && stopped.state === 'idle'
     && stopped.position === 0
     && stopped.currentMidi === '72'
-    && stopped.total === 4,
+    && stopped.total === 4
+    && stopped.textWithoutLabels === ''
+    && stopped.cLabels.length === 1
+    && stopped.cLabels[0].text === 'C5',
     `paused=${paused?.phase}/${paused?.visualBeat} still=${pausedStill?.visualBeat} stopped=${stopped?.state}/${stopped?.position}/${stopped?.currentMidi}`
   )
 
   await clickMenuItem('退出瀑布流模式')
-  await waitFor(() => evaluate('!document.querySelector(\'[data-test="waterfall"]\')'), 5_000, 'waterfall hidden')
-  const scoreBack = await waitFor(
+  await waitFor(() => evaluate('!document.querySelector(\'[data-test="waterfall"]\')'), 5_000, 'waterfall hidden by menu')
+  await waitFor(
     () => evaluate('Boolean(document.querySelector(\'[data-test="score-surface"] [id^="nf-"]\'))'),
     10_000,
-    'score restored'
+    'score restored by menu'
   )
-  check('退出瀑布流模式后回到曲谱视图', scoreBack === true)
-
   await clickMenuItem('瀑布流模式')
-  await waitFor(() => evaluate('Boolean(document.querySelector(\'[data-test="waterfall"]\'))'), 5_000, 'waterfall re-enter')
+  await waitFor(() => evaluate('Boolean(document.querySelector(\'[data-test="waterfall"]\'))'), 5_000, 'waterfall re-enter for escape')
+  const escapeResult = await evaluate(`(() => {
+    const event = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+    window.dispatchEvent(event)
+    return event.defaultPrevented
+  })()`)
+  await waitFor(() => evaluate('!document.querySelector(\'[data-test="waterfall"]\')'), 5_000, 'waterfall hidden by escape')
+  await clickMenuItem('瀑布流模式')
+  await waitFor(() => evaluate('Boolean(document.querySelector(\'[data-test="waterfall"]\'))'), 5_000, 'waterfall re-enter for tab')
   await click('[data-test="mode-score"]')
-  await waitFor(() => evaluate('!document.querySelector(\'[data-test="waterfall"]\')'), 5_000, 'waterfall hidden on mode switch')
+  await waitFor(() => evaluate('!document.querySelector(\'[data-test="waterfall"]\')'), 5_000, 'waterfall hidden by tab')
   const scoreModeVisible = await evaluate('document.querySelector(\'[data-test="mode-score"]\')?.getAttribute("aria-selected") === "true"')
-  check('切换顶部模式 tab 会退出瀑布流模式', scoreModeVisible === true)
+  check(
+    '全屏下可通过既有菜单、Esc 与顶部模式 tab 退出瀑布流',
+    escapeResult === true
+    && scoreModeVisible === true
+    && await evaluate('Boolean(document.querySelector(\'[data-test="score-surface"] [id^="nf-"]\'))'),
+    `escapePrevented=${escapeResult} scoreTab=${scoreModeVisible}`
+  )
 
   report = {
     ok: true,

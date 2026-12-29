@@ -64,9 +64,9 @@ Verovio 加载或排版失败时保留提示并回退为音名文本行。连续
 不会使用会压住当前行的夹取兜底；SVG 加载占位预留与成品一致的尺寸，缓存替换或排版完成后在 DOM 更新同一帧同步重算位置，
 滚动、缩放、视图/谱号/内容变化时也会立即重算，避免异步尺寸变化造成遮挡。
 
-曲谱页右上角 ⋯ 菜单里有“瀑布流模式”入口（进入后标签变为“退出瀑布流模式”）：切到练习模式并在主区域显示钢琴卷帘式下落音轨，按半音音高分列（包含中间未出现的半音，比例与真实键盘一致），每个音符是一个独立下落块。
-瀑布流只显示和跟随高音谱号（G 谱号）音符：解析 MusicXML 时记录每个 part/staff 的谱号并支持中途换谱号，低音谱号（F 谱号）与打击乐等其他谱号音符既不显示也不参与练习推进，混合谱号曲谱只保留高音谱号声部；图片曲谱按每页识别出的 MusicXML 同样过滤，缺少谱号信息时以 staff 1 / 音高不低于 G3 作为高音谱号兜底，界面会显示参与与排除的音符数量。
-开始前（以及暂停时）可以横向对齐键盘：拖动轨道、滑杆或左右方向键平移，滚轮 / Ctrl+滚轮 / + - 或缩放滑杆缩放（50%–400%），0 或“重置”恢复默认铺满；开始时锁定缩放/平移。开始后音符按当前 BPM 从顶部落向判定线，当前目标落到判定线仍未按或按下错音时轨道立即冻结并显示原因（等待按下某音 / 误按某音），不会越过当前目标，直到按对当前目标才解除冻结继续下落；按对目标后推进到下一个高音谱号目标，暂停/恢复/停止沿用现有练习控制，退出瀑布流模式或切换顶部模式 tab 会回到普通曲谱视图。
+曲谱页右上角 ⋯ 菜单里有“瀑布流模式”入口（进入后标签变为“退出瀑布流模式”）：切到练习模式并进入覆盖视口的全屏沉浸式下落音轨。界面内除每个 C 音轨底部的小号半透明 C 标记（如 C5）外没有任何文字、说明、状态文案、空状态提示、按钮或滑杆（缩放/平移/重置控件全部移除）；所有下落音符块使用统一颜色，不按音高、手别或当前/误按状态换色。轨道采用真实钢琴键盘几何：背景只画等宽白键轨道，不给黑键单独画轨道或底色；下落音符按真实键盘几何定位：白键音符与白键轨道等宽，黑键音符宽度为白键的 0.62 并居中落在相邻白键边界上（不是 12 个等宽半音格），音域两端对齐到白键，便于和实体 MIDI 键盘对齐。
+瀑布流只显示和跟随高音谱号（G 谱号）音符：解析 MusicXML 时记录每个 part/staff 的谱号并支持中途换谱号，低音谱号（F 谱号）与打击乐等其他谱号音符既不显示也不参与练习推进，混合谱号曲谱只保留高音谱号声部；图片曲谱按每页识别出的 MusicXML 同样过滤，缺少谱号信息时以 staff 1 / 音高不低于 G3 作为高音谱号兜底。
+不画判定线：屏幕底边就是判定边缘，音符落到底边即为命中/漏按判定。未开始或暂停时可直接在轨道上拖动（触屏单指拖动、双指捏合缩放）、滚轮 / Ctrl+滚轮、方向键与 + - 做横向缩放平移（50%–400%），0 恢复默认铺满；开始后锁定对齐操作。当前目标落到底边仍未按或按下错音时轨道立即冻结，不会越过当前目标，直到按对当前目标才解除冻结继续下落并推进到下一个高音谱号目标。暂停/恢复/停止沿用右侧既有练习控制（瀑布流全屏时隐藏批注按钮和底部文字状态条），可通过顶部既有 ⋯ 菜单、Esc 或顶部模式 tab 退出全屏回到普通曲谱视图。
 
 播放模式按当前 BPM 用钢琴或小提琴音色（默认钢琴，首次开始可选钢琴或小提琴）把整份曲谱放出来；
 底部状态条显示当前音与进度，播放中同样按目标所在行或系统自动滚动，同一行内换音不移动视口。播放完成后状态条自动收起、控件回到初始未开始状态并弹出“播放完成”提示，下次开始从头播放。节拍器开着时，每次播放真正开始（开始、继续、重新开始或播放中定位）都会从第一个音起拍的第一拍重新对齐并清掉旧的待响拍点；节拍器关着时开始播放不会自动打开它。暂停播放和暂停练习一样会停住节拍器，继续时重新启动并从第一拍对齐；停止播放会清掉暂停时的记忆。播放中仍可手动开关节拍器：打开时从第一拍开始计时，关闭时立即停掉已排的拍点和拍点指示。评分模式与练习共用输入链路（麦克风或 MIDI），但按 BPM
@@ -97,7 +97,7 @@ app/                  应用源码（Nuxt srcDir）
   components/           PageHeader、EngravedScore、JianpuScore、PageImage、PlaybackPanel、WaterfallTrack（瀑布流音轨）、练习/评分面板、成绩对话框、侧栏、批注层
   composables/          Worker 生命周期、Blob 临时地址、usePlayback（把练习目标排程到钢琴/小提琴音色）、麦克风与 MIDI 练习/评分、Web Audio 节拍器
   lib/audio/            音高换算、midi.ts（Web MIDI）、piano.ts（钢琴音色合成）、violin.ts（小提琴音色合成）、instrument.ts（播放音色契约）、basicPitch.ts / livePitch.ts（复音音高检测）、练习跟踪与评分时间线（不碰 DOM，可在 Node 里回归）
-  lib/waterfall.ts      瀑布流纯逻辑：高音谱号筛选、半音轨道、横向缩放/平移与冻结推进（不碰 DOM，可在 Node 里回归）
+  lib/waterfall.ts      瀑布流纯逻辑：高音谱号筛选、真实钢琴键盘几何（白键等宽/黑键居中更窄）、横向缩放/平移与冻结推进（不碰 DOM，可在 Node 里回归）
   workers/              pipeline.worker.ts（整条 HOMR 链）与 pitch.worker.ts（Basic Pitch 复音推理）
   lib/homr/             HOMR 的 TS 移植（模型、掩码、谱表、词表、MusicXML）
   lib/musicxml/         安全解析、音符模型、渲染副本、jianpu.ts（简谱换算）、jianpuLayout.ts（简谱排版）
@@ -345,8 +345,8 @@ pnpm lint                                     # exit 0
 pnpm typecheck                                # exit 0
 node scripts/check-jianpu.mjs                # 简谱排版纯逻辑，16/16
 pnpm check:hint                               # 练习提示纯逻辑，41/41，报告 reference/artifacts/m10/hint.run.json
-pnpm check:waterfall                          # 瀑布流纯逻辑，12/12，报告 reference/artifacts/m11/waterfall.run.json
-node scripts/check-waterfall-browser.mjs --url http://localhost:3000 # 瀑布流真实浏览器检查（假 MIDI），9/9，报告 reference/artifacts/m11/waterfall-browser.run.json
+pnpm check:waterfall                          # 瀑布流纯逻辑，13/13，报告 reference/artifacts/m11/waterfall.run.json
+node scripts/check-waterfall-browser.mjs --url http://localhost:3000 # 瀑布流全屏/无字/键盘几何/底边判定浏览器检查（假 MIDI），9/9，报告 reference/artifacts/m11/waterfall-browser.run.json
 node scripts/check-score.mjs --url http://localhost:3000   # 144/144
 node scripts/check-practice.mjs --url http://localhost:3000 # 54/54
 node scripts/check-scoring.mjs --url http://localhost:3000  # 44/44

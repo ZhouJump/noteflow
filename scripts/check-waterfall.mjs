@@ -3,8 +3,9 @@
  *
  *   node scripts/check-waterfall.mjs
  *
- * Covers treble-clef filtering and coverage, semitone piano-roll lanes,
- * falling-note expansion, horizontal zoom/pan metrics and clamping, freeze
+ * Covers treble-clef filtering and coverage, real piano-key geometry (white
+ * equal widths, black narrower and centered on white boundaries), falling-note
+ * expansion, horizontal zoom/pan metrics and clamping, freeze
  * reasons/beat capping, and a PracticeTracker miss-freeze/resume flow.
  * Report written to reference/artifacts/m11/waterfall.run.json.
  */
@@ -30,7 +31,9 @@ const {
   clampWaterfallZoom,
   defaultWaterfallView,
   filterTrebleNotes,
+  isBlackKeyMidi,
   isTrebleNote,
+  isWhiteKeyMidi,
   noteClef,
   nudgeWaterfallPan,
   nudgeWaterfallZoom,
@@ -39,10 +42,12 @@ const {
   waterfallAdvanceBeat,
   waterfallCoverage,
   waterfallFreezeReason,
+  waterfallLaneForMidi,
   waterfallLaneRange,
   waterfallPreviewBeat,
   waterfallStartBeat,
   waterfallViewMetrics,
+  WATERFALL_BLACK_KEY_WIDTH_RATIO,
   WATERFALL_LOOKAHEAD_BEATS,
   WATERFALL_PAN_FRACTION,
   WATERFALL_ZOOM_MAX,
@@ -133,24 +138,64 @@ try {
 
   const targets = buildPracticeTargets(filtered)
   const range = waterfallLaneRange(targets)
+  const blackRatio = WATERFALL_BLACK_KEY_WIDTH_RATIO
+  const near = (value, expected) => Math.abs(value - expected) < 1e-9
+  const whiteLanes = range.lanes.filter(lane => !lane.black)
+  const blackLanes = range.lanes.filter(lane => lane.black)
   check(
-    'treble targets become semitone lanes from min to max MIDI',
+    'real piano geometry gives equal white keys and narrower centered black keys',
     targets.length === 3
     && targets.map(target => target.onset).join(',') === '0,1,2'
     && range.minMidi === 72
     && range.maxMidi === 76
+    && range.startWhiteMidi === 72
+    && range.endWhiteMidi === 76
+    && range.whiteCount === 3
     && range.lanes.length === 5
     && range.lanes.map(lane => lane.midi).join(',') === '72,73,74,75,76'
     && range.lanes.map(lane => lane.label).join(',') === 'C5,C#5,D5,D#5,E5'
     && range.lanes.map(lane => lane.black).join(',') === 'false,true,false,true,false'
-    && range.lanes.every((lane, index) => lane.index === index),
-    `targets=${targets.length} range=${range.minMidi}-${range.maxMidi} lanes=${range.lanes.map(lane => lane.label).join(' ')}`
+    && whiteLanes.map(lane => lane.left).join(',') === '0,1,2'
+    && whiteLanes.every(lane => lane.width === 1 && lane.whiteIndex === lane.left)
+    && blackLanes.length === 2
+    && blackLanes[0].left === 1 - blackRatio / 2
+    && blackLanes[0].width === blackRatio
+    && blackLanes[0].whiteIndex === 1
+    && blackLanes[1].left === 2 - blackRatio / 2
+    && blackLanes[1].width === blackRatio
+    && blackLanes[1].whiteIndex === 2
+    && blackRatio > 0.4 && blackRatio < 0.8
+    && isWhiteKeyMidi(60) === true
+    && isBlackKeyMidi(61) === true
+    && isWhiteKeyMidi(61) === false
+    && isBlackKeyMidi(60) === false
+    && range.lanes.every((lane, index) => lane.index === index)
+    && waterfallLaneForMidi(range, 73)?.black === true
+    && waterfallLaneForMidi(range, 48) === null,
+    `targets=${targets.length} white=${range.whiteCount} lanes=${range.lanes.map(lane => `${lane.label}:${lane.left.toFixed(3)}+${lane.width.toFixed(2)}`).join(' ')}`
+  )
+
+  const edgeRange = waterfallLaneRange([
+    { lead: 0, indices: [0], pitches: [73], hands: [{ hand: 0, lead: 0, pitches: [73] }], label: 'C#5', onset: 0 }
+  ])
+  check(
+    'edge black target still includes adjacent white keys for real-key centering',
+    edgeRange.startWhiteMidi === 72
+    && edgeRange.endWhiteMidi === 74
+    && edgeRange.whiteCount === 2
+    && edgeRange.lanes.map(lane => lane.midi).join(',') === '72,73,74'
+    && near(edgeRange.lanes[1].left, 1 - blackRatio / 2)
+    && edgeRange.lanes[1].whiteIndex === 1,
+    `start=${edgeRange.startWhiteMidi} end=${edgeRange.endWhiteMidi} white=${edgeRange.whiteCount} lanes=${edgeRange.lanes.map(lane => `${lane.midi}:${lane.left.toFixed(3)}`).join(' ')}`
   )
 
   const emptyRange = waterfallLaneRange([])
   check(
     'empty target list yields no lanes',
-    emptyRange.lanes.length === 0 && emptyRange.minMidi === 60 && emptyRange.maxMidi === 60,
+    emptyRange.lanes.length === 0
+    && emptyRange.whiteCount === 0
+    && emptyRange.minMidi === 60
+    && emptyRange.maxMidi === 60,
     JSON.stringify(emptyRange)
   )
 
@@ -189,16 +234,16 @@ try {
   )
 
   // ---- Horizontal zoom/pan metrics ----
-  const base = waterfallViewMetrics({ laneCount: 5, containerWidth: 500, zoom: 1, panX: 0 })
-  const zoomed = waterfallViewMetrics({ laneCount: 5, containerWidth: 500, zoom: 2, panX: 0 })
-  const panned = waterfallViewMetrics({ laneCount: 5, containerWidth: 500, zoom: 2, panX: 9999 })
+  const base = waterfallViewMetrics({ whiteCount: 4, containerWidth: 500, zoom: 1, panX: 0 })
+  const zoomed = waterfallViewMetrics({ whiteCount: 4, containerWidth: 500, zoom: 2, panX: 0 })
+  const panned = waterfallViewMetrics({ whiteCount: 4, containerWidth: 500, zoom: 2, panX: 9999 })
   check(
-    'default view fits lanes to container and zoom/pan clamp with keyboard alignment range',
-    base.laneWidth === 100
+    'default view fits white-key span to container and zoom/pan clamp with keyboard alignment range',
+    base.whiteWidth === 125
     && base.trackWidth === 500
     && base.offsetX === 0
     && base.maxPan === 500 * WATERFALL_PAN_FRACTION
-    && zoomed.laneWidth === 200
+    && zoomed.whiteWidth === 250
     && zoomed.trackWidth === 1000
     && zoomed.offsetX === -250
     && zoomed.maxPan === 425
@@ -210,10 +255,10 @@ try {
     && clampWaterfallPan(10, 4) === 4
     && clampWaterfallPan(-10, 4) === -4
     && clampWaterfallPan(Number.NaN, 4) === 0,
-    `base=${base.laneWidth}/${base.maxPan} zoom=${zoomed.laneWidth}/${zoomed.maxPan}/${zoomed.offsetX} pan=${panned.panX}`
+    `base=${base.whiteWidth}/${base.maxPan} zoom=${zoomed.whiteWidth}/${zoomed.maxPan}/${zoomed.offsetX} pan=${panned.panX}`
   )
 
-  const geometry = { laneCount: 5, containerWidth: 500 }
+  const geometry = { whiteCount: 4, containerWidth: 500 }
   let viewState = defaultWaterfallView()
   viewState = nudgeWaterfallZoom(viewState, 0.25, geometry)
   viewState = nudgeWaterfallPan(viewState, 100, geometry)
@@ -232,10 +277,10 @@ try {
     `state=${JSON.stringify(viewState)} wide=${JSON.stringify(wideState)} zoomedOut=${JSON.stringify(zoomedOut)} back=${JSON.stringify(pannedBack)}`
   )
 
-  const zeroWidth = waterfallViewMetrics({ laneCount: 5, containerWidth: 0, zoom: 1, panX: 0 })
+  const zeroWidth = waterfallViewMetrics({ whiteCount: 4, containerWidth: 0, zoom: 1, panX: 0 })
   check(
     'zero-width container stays finite',
-    zeroWidth.laneWidth === 0 && zeroWidth.trackWidth === 0 && zeroWidth.offsetX === 0 && zeroWidth.maxPan === 0,
+    zeroWidth.whiteWidth === 0 && zeroWidth.trackWidth === 0 && zeroWidth.offsetX === 0 && zeroWidth.maxPan === 0,
     JSON.stringify(zeroWidth)
   )
 

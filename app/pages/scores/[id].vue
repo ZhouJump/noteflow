@@ -536,6 +536,9 @@ const playbackOn = playback.active
 
 const focusMode = computed(() => practiceOn.value || scoringOn.value || playbackOn.value)
 
+/** 当前是否处于瀑布流练习界面（全屏覆盖曲谱）。 */
+const waterfallActive = computed(() => mode.value === 'practice' && waterfallMode.value)
+
 /** 瀑布流模式下没有高音谱号音符时不允许开始练习。 */
 const canStartCurrent = computed(() => (
   mode.value === 'practice' && waterfallMode.value
@@ -1181,6 +1184,20 @@ async function load(): Promise<void> {
 
 onMounted(load)
 
+/** Esc 退出全屏瀑布流模式；顶部既有菜单与模式 tab 仍然可用。 */
+function handleWaterfallEscape(event: KeyboardEvent): void {
+  if (event.key !== 'Escape' || !waterfallMode.value) return
+  event.preventDefault()
+  setWaterfallMode(false)
+}
+
+onMounted(() => {
+  window.addEventListener('keydown', handleWaterfallEscape)
+})
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', handleWaterfallEscape)
+})
+
 function openRename(): void {
   metaTitle.value = detail.value?.score.title ?? ''
   metaComposer.value = detail.value?.score.composer ?? ''
@@ -1436,7 +1453,7 @@ const menuItems = computed(() => {
             />
           </div>
 
-          <template v-if="mode === 'practice' && waterfallMode">
+          <template v-if="waterfallActive">
             <WaterfallTrack
               :targets="waterfallTargets"
               :snapshot="practiceSnapshot"
@@ -1606,6 +1623,8 @@ const menuItems = computed(() => {
           :tool="tool"
           :can-undo="canUndo"
           :has-annotations="hasAnnotations"
+          :waterfall="waterfallActive"
+          :style="waterfallActive ? { zIndex: 50 } : undefined"
           @toggle="toggleCurrent"
           @stop="stopCurrent"
           @pen="toggleTool('pen')"
@@ -1623,7 +1642,7 @@ const menuItems = computed(() => {
       </div>
 
       <div
-        v-else-if="mode === 'practice' && practiceOn"
+        v-else-if="mode === 'practice' && practiceOn && !waterfallMode"
         class="fixed inset-x-0 bottom-0 z-30"
       >
         <PracticePanel :snapshot="practiceSnapshot" />

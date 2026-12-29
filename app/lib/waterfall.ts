@@ -12,18 +12,29 @@ import {
 } from './audio/practice'
 import type { MusicXmlClef, MusicXmlNote } from './musicxml/document'
 
-/** 目标音从轨道顶部落到判定线所需的提前拍数。 */
+/** 目标音从轨道顶部落到屏幕底部判定边缘所需的提前拍数。 */
 export const WATERFALL_LOOKAHEAD_BEATS = 2
-/** 判定线在轨道高度里的位置比例（下方留出按键反馈区域）。 */
-export const WATERFALL_HIT_LINE_RATIO = 0.82
 export const WATERFALL_ZOOM_MIN = 0.5
 export const WATERFALL_ZOOM_MAX = 4
 export const WATERFALL_ZOOM_STEP = 0.25
 export const WATERFALL_PAN_STEP = 32
 /** 即使轨道完全放下，也允许横向平移这么宽的比例来对齐真实键盘。 */
 export const WATERFALL_PAN_FRACTION = 0.35
+/** 黑键相对白键的宽度比例；黑键中心落在相邻两个白键的边界上。 */
+export const WATERFALL_BLACK_KEY_WIDTH_RATIO = 0.62
 
+const WHITE_PITCH_CLASSES = new Set([0, 2, 4, 5, 7, 9, 11])
 const BLACK_PITCH_CLASSES = new Set([1, 3, 6, 8, 10])
+
+/** 真实钢琴键盘上的白键（C D E F G A B）。 */
+export function isWhiteKeyMidi(midi: number): boolean {
+  return WHITE_PITCH_CLASSES.has(((Math.round(midi) % 12) + 12) % 12)
+}
+
+/** 真实钢琴键盘上的黑键（C# D# F# G# A#）。 */
+export function isBlackKeyMidi(midi: number): boolean {
+  return BLACK_PITCH_CLASSES.has(((Math.round(midi) % 12) + 12) % 12)
+}
 /** 没有谱号信息时的兜底：单谱表里低于 G3 的音按低音谱号处理。 */
 const TREBLE_FALLBACK_MIN_MIDI = 55
 
@@ -82,17 +93,27 @@ export interface WaterfallLane {
   midi: number
   label: string
   black: boolean
+  /** 左边缘位置，单位为白键宽度（整条音域从左边缘 0 开始）。 */
+  left: number
+  /** 宽度，单位为白键宽度：白键 1，黑键 WATERFALL_BLACK_KEY_WIDTH_RATIO。 */
+  width: number
+  /** 白键序号；黑键填其右侧相邻白键的序号（即所在边界）。 */
+  whiteIndex: number
 }
 
 export interface WaterfallLaneRange {
   minMidi: number
   maxMidi: number
+  startWhiteMidi: number
+  endWhiteMidi: number
+  whiteCount: number
   lanes: WaterfallLane[]
 }
 
 /**
- * 按半音连续生成音高轨道（包含两个音之间没有出现的半音），这样轨道比例
- * 与真实钢琴键盘一致，缩放/平移后可以按物理键位对齐。
+ * 生成真实钢琴键盘几何：白键等宽依次排列，黑键宽度更窄并居中落在
+ * 相邻两个白键的边界上（不是 12 个等宽半音格）。音域两端对齐到白键，
+ * 这样落在边缘的黑键也始终有左右相邻白键可居中。
  */
 export function waterfallLaneRange(targets: readonly PracticeTarget[]): WaterfallLaneRange {
   const pitches = new Set<number>()
@@ -101,19 +122,75 @@ export function waterfallLaneRange(targets: readonly PracticeTarget[]): Waterfal
       if (Number.isFinite(pitch)) pitches.add(Math.round(pitch))
     }
   }
-  if (pitches.size === 0) return { minMidi: 60, maxMidi: 60, lanes: [] }
+  if (pitches.size === 0) {
+    return {
+      minMidi: 60,
+      maxMidi: 60,
+      startWhiteMidi: 60,
+      endWhiteMidi: 60,
+      whiteCount: 0,
+      lanes: []
+    }
+  }
   const minMidi = Math.min(...pitches)
   const maxMidi = Math.max(...pitches)
+  let startWhiteMidi = minMidi
+  while (!isWhiteKeyMidi(startWhiteMidi)) startWhiteMidi -= 1
+  let endWhiteMidi = maxMidi
+  while (!isWhiteKeyMidi(endWhiteMidi)) endWhiteMidi += 1
+  const whiteMidis: number[] = []
+  for (let midi = startWhiteMidi; midi <= endWhiteMidi; midi += 1) {
+    if (isWhiteKeyMidi(midi)) whiteMidis.push(midi)
+  }
+  const whiteIndexByMidi = new Map<number, number>()
+  whiteMidis.forEach((midi, index) => whiteIndexByMidi.set(midi, index))
   const lanes: WaterfallLane[] = []
-  for (let midi = minMidi; midi <= maxMidi; midi += 1) {
+  for (let midi = startWhiteMidi; midi <= endWhiteMidi; midi += 1) {
+    if (isWhiteKeyMidi(midi)) {
+      const whiteIndex = whiteIndexByMidi.get(midi) ?? 0
+      lanes.push({
+        index: lanes.length,
+        midi,
+        label: midiLabel(midi),
+        black: false,
+        left: whiteIndex,
+        width: 1,
+        whiteIndex
+      })
+      continue
+    }
+    let previousWhite = midi - 1
+    while (previousWhite >= startWhiteMidi && !isWhiteKeyMidi(previousWhite)) previousWhite -= 1
+    let nextWhite = midi + 1
+    while (nextWhite <= endWhiteMidi && !isWhiteKeyMidi(nextWhite)) nextWhite += 1
+    const previousIndex = whiteIndexByMidi.get(previousWhite)
+    const nextIndex = whiteIndexByMidi.get(nextWhite)
+    if (previousIndex === undefined || nextIndex === undefined) continue
+    const boundary = nextIndex
     lanes.push({
       index: lanes.length,
       midi,
       label: midiLabel(midi),
-      black: BLACK_PITCH_CLASSES.has(((midi % 12) + 12) % 12)
+      black: true,
+      left: boundary - WATERFALL_BLACK_KEY_WIDTH_RATIO / 2,
+      width: WATERFALL_BLACK_KEY_WIDTH_RATIO,
+      whiteIndex: boundary
     })
   }
-  return { minMidi, maxMidi, lanes }
+  return {
+    minMidi,
+    maxMidi,
+    startWhiteMidi,
+    endWhiteMidi,
+    whiteCount: whiteMidis.length,
+    lanes
+  }
+}
+
+/** 按 MIDI 查对应按键几何；不在当前音域内返回 null。 */
+export function waterfallLaneForMidi(range: WaterfallLaneRange, midi: number): WaterfallLane | null {
+  const rounded = Math.round(midi)
+  return range.lanes.find(lane => lane.midi === rounded) ?? null
 }
 
 export interface WaterfallFallingNote {
@@ -162,13 +239,13 @@ export function clampWaterfallZoom(value: number): number {
 }
 
 export interface WaterfallViewGeometry {
-  laneCount: number
+  whiteCount: number
   containerWidth: number
 }
 
 export interface WaterfallViewMetrics {
-  laneCount: number
-  laneWidth: number
+  whiteCount: number
+  whiteWidth: number
   trackWidth: number
   offsetX: number
   panX: number
@@ -182,27 +259,27 @@ export function clampWaterfallPan(panX: number, maxPan: number): number {
 }
 
 /**
- * 默认（zoom = 1，pan = 0）让全部音高轨道铺满容器宽度；放大后以中心为轴
+ * 默认（zoom = 1，pan = 0）让整个白键音域铺满容器宽度；放大后以中心为轴
  * 放大，并允许平移范围随轨道超出量增加，便于用户把轨道对到真实键盘上。
  */
 export function waterfallViewMetrics(input: {
-  laneCount: number
+  whiteCount: number
   containerWidth: number
   zoom: number
   panX: number
 }): WaterfallViewMetrics {
-  const laneCount = Math.max(1, Math.floor(Number.isFinite(input.laneCount) ? input.laneCount : 1))
+  const whiteCount = Math.max(1, Math.floor(Number.isFinite(input.whiteCount) ? input.whiteCount : 1))
   const containerWidth = Math.max(0, Number.isFinite(input.containerWidth) ? input.containerWidth : 0)
   const zoom = clampWaterfallZoom(input.zoom)
-  const laneWidth = containerWidth > 0 ? (containerWidth / laneCount) * zoom : 0
-  const trackWidth = laneWidth * laneCount
+  const whiteWidth = containerWidth > 0 ? (containerWidth / whiteCount) * zoom : 0
+  const trackWidth = whiteWidth * whiteCount
   const maxPan = Math.max(
     0,
     (trackWidth - containerWidth) / 2 + containerWidth * WATERFALL_PAN_FRACTION
   )
   const panX = clampWaterfallPan(input.panX, maxPan)
   const offsetX = (containerWidth - trackWidth) / 2 + panX
-  return { laneCount, laneWidth, trackWidth, offsetX, panX, maxPan }
+  return { whiteCount, whiteWidth, trackWidth, offsetX, panX, maxPan }
 }
 
 export function setWaterfallZoom(
