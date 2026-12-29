@@ -56,7 +56,6 @@ const props = defineProps<{
 
 const phase = computed(() => props.snapshot?.phase ?? 'idle')
 const listening = computed(() => phase.value === 'listening')
-const wrongPitches = computed(() => props.snapshot?.wrongPitches ?? [])
 
 const laneRange = computed(() => waterfallLaneRange(props.targets))
 const lanes = computed(() => laneRange.value.lanes)
@@ -84,8 +83,7 @@ const visualBeat = ref(waterfallPreviewBeat(props.targets))
 const freezeReason = computed(() => waterfallFreezeReason({
   listening: listening.value,
   visualBeat: visualBeat.value,
-  currentOnset: currentOnset.value,
-  wrongPitches: wrongPitches.value
+  currentOnset: currentOnset.value
 }))
 const frozen = computed(() => freezeReason.value !== null)
 const stateAttr = computed(() => {
@@ -303,8 +301,7 @@ function frame(now: number): void {
       beat: visualBeat.value,
       deltaSeconds: delta,
       bpm: props.bpm,
-      currentOnset: currentOnset.value,
-      wrongPitches: wrongPitches.value
+      currentOnset: currentOnset.value
     })
     if (Math.abs(next - visualBeat.value) > 1e-6) visualBeat.value = next
   }

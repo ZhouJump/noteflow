@@ -396,21 +396,18 @@ export function waterfallInJudgmentZone(
   return visualBeat >= currentOnset - windowValue - 1e-6
 }
 
-export type WaterfallFreezeReason = 'wrong' | 'waiting'
+export type WaterfallFreezeReason = 'waiting'
 
 /**
- * 瀑布流冻结原因：
- * - `wrong`：刚按了错音，轨道立刻停住，直到按对当前目标；
- * - `waiting`：当前目标已经落到判定线但还没按，轨道停在判定线上等待。
+ * 瀑布流冻结原因：只有当前目标已经落到屏幕底边仍未按对时，轨道才停在
+ * 底边等待（`waiting`）；按错音只显示红色反馈，不会让时间线停住。
  */
 export function waterfallFreezeReason(input: {
   listening: boolean
   visualBeat: number
   currentOnset: number | null
-  wrongPitches: readonly number[]
 }): WaterfallFreezeReason | null {
   if (!input.listening) return null
-  if (input.wrongPitches.length > 0) return 'wrong'
   if (input.currentOnset !== null && input.visualBeat >= input.currentOnset - 0.001) {
     return 'waiting'
   }
@@ -418,18 +415,16 @@ export function waterfallFreezeReason(input: {
 }
 
 /**
- * 推进可视化拍点：按 BPM 前进，但不超过当前目标起拍；按错音时原地冻结。
- * 这样瀑布流永远不会越过漏掉/按错的目标，直到那个音被按对。
+ * 推进可视化拍点：按 BPM 前进，但不超过当前目标起拍。
+ * 按错音不会暂停时间线；轨道继续滚动直到当前目标触底等待正确按键。
  */
 export function waterfallAdvanceBeat(input: {
   beat: number
   deltaSeconds: number
   bpm: number
   currentOnset: number | null
-  wrongPitches: readonly number[]
 }): number {
   if (!Number.isFinite(input.bpm) || input.bpm <= 0) return input.beat
-  if (input.wrongPitches.length > 0) return input.beat
   const delta = Number.isFinite(input.deltaSeconds) ? Math.max(0, input.deltaSeconds) : 0
   if (input.currentOnset !== null) {
     if (input.beat >= input.currentOnset) return input.currentOnset

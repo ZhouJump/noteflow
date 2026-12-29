@@ -828,10 +828,6 @@ try {
     const press = state?.presses.find(entry => entry.midi === 74) ?? null
     return press && state ? { press, viewport: state.rect, stage: state.stageRect } : null
   }, 1_500, 'wrong press lane feedback', 20)
-  const wrongFreeze = await waitFor(async () => {
-    const state = await waterfallState()
-    return state?.freezeReason === 'wrong' ? state : null
-  }, 5_000, 'waterfall wrong-key freeze')
   await sleep(320)
   const wrongHeld = await waterfallState()
   const wrongHeldPress = wrongHeld?.presses.find(entry => entry.midi === 74) ?? null
@@ -842,13 +838,13 @@ try {
     'wrong press feedback clears on note-off',
     25
   )
-  const wrongBeat = wrongFreeze?.visualBeat ?? Number.NaN
+  const wrongBeat = wrongHeld?.visualBeat ?? Number.NaN
   const stillWrong = wrongHeld
   const wrongNote = stillWrong?.notes.find(note => note.current) ?? null
   const beforeCorrectBeat = stillWrong?.visualBeat ?? Number.NaN
   const beforeCorrectNextNote = stillWrong?.notes.find(note => note.midi === 73) ?? null
   check(
-    '按错音在整条白键轨道底部显示红色向上渐变并保持到 note-off，冻结等待当前目标且不推进进度',
+    '按错音在整条白键轨道底部显示红色向上渐变并保持到 note-off，底边等待状态不变且不推进进度',
     wrongPress !== null
     && wrongPress.press.black === false
     && wrongPress.press.correct === false
@@ -861,12 +857,13 @@ try {
     && wrongHeldPress.correct === false
     && gradientUsesColor(wrongHeldPress.backgroundImage, [220, 38, 38])
     && wrongPressClear === true
-    && wrongFreeze !== null
-    && wrongFreeze.frozen === 'true'
-    && wrongFreeze.state === 'frozen'
-    && wrongFreeze.position === 0
-    && wrongFreeze.currentMidi === '72'
-    && wrongFreeze.pressedMidis === '74'
+    && wrongHeld !== null
+    && wrongHeld.frozen === 'true'
+    && wrongHeld.freezeReason === 'waiting'
+    && wrongHeld.state === 'frozen'
+    && wrongHeld.position === 0
+    && wrongHeld.currentMidi === '72'
+    && wrongHeld.pressedMidis === '74'
     && stillWrong !== null
     && stillWrong.position === 0
     && closeTo(stillWrong.visualBeat, wrongBeat, 0.002)
@@ -874,7 +871,7 @@ try {
     && wrongNote.midi === 72
     && closeTo(wrongNote.rect.bottom, stillWrong.stageRect?.bottom ?? Number.NaN, 2)
     && wrongNote.background === initialNoteBackground,
-    `press=${wrongPress?.press.rect.left.toFixed(1)}/${wrongPress?.press.rect.width.toFixed(1)}/${wrongPress?.press.rect.height.toFixed(1)} bottom=${wrongPress?.press.rect.bottom}/${wrongPress?.stage?.bottom} grad=${wrongPress?.press.backgroundImage} held=${wrongHeldPress !== null} clear=${wrongPressClear} beat=${wrongBeat}→${stillWrong?.visualBeat} pos=${stillWrong?.position} pressed=${wrongFreeze?.pressedMidis}`
+    `press=${wrongPress?.press.rect.left.toFixed(1)}/${wrongPress?.press.rect.width.toFixed(1)}/${wrongPress?.press.rect.height.toFixed(1)} bottom=${wrongPress?.press.rect.bottom}/${wrongPress?.stage?.bottom} grad=${wrongPress?.press.backgroundImage} held=${wrongHeldPress !== null} clear=${wrongPressClear} beat=${wrongBeat}→${stillWrong?.visualBeat} pos=${stillWrong?.position} pressed=${wrongHeld?.pressedMidis} reason=${wrongHeld?.freezeReason}`
   )
 
   await evaluate('window.__sendMidi(76)')
@@ -1076,6 +1073,52 @@ try {
     return state
   }
 
+  await waitFor(async () => {
+    const state = await waterfallState()
+    return state?.position === 0 && state.judgmentReady === 'true' && state.frozen === 'false' ? state : null
+  }, 12_000, 'judgment zone entry for wrong press', 15)
+  await evaluate('window.__sendMidi(74)')
+  const wrongZonePress = await waitFor(async () => {
+    const state = await waterfallState()
+    const press = state?.presses.find(entry => entry.midi === 74) ?? null
+    return press && state ? { press, state } : null
+  }, 1_500, 'wrong press inside judgment zone feedback', 15)
+  const wrongZoneState = wrongZonePress?.state ?? null
+  check(
+    '判定区内按错音只显示红色反馈而不冻结瀑布流，时间线继续滚动到当前音符触底等待',
+    wrongZonePress !== null
+    && wrongZonePress.press.correct === false
+    && gradientUsesColor(wrongZonePress.press.backgroundImage, [220, 38, 38])
+    && wrongZoneState !== null
+    && wrongZoneState.position === 0
+    && wrongZoneState.currentMidi === '72'
+    && wrongZoneState.frozen === 'false'
+    && wrongZoneState.freezeReason === ''
+    && wrongZoneState.visualBeat < 0
+    && wrongZoneState.notes.some(note => note.targetIndex === 0 && note.hit === false && note.className.includes('bg-amber-')),
+    `press=${wrongZonePress?.press.correct}/${wrongZonePress?.press.backgroundImage} state=${wrongZoneState?.frozen}/${wrongZoneState?.freezeReason} beat=${wrongZoneState?.visualBeat} pos=${wrongZoneState?.position}`
+  )
+  await evaluate('window.__sendMidiOff(74)')
+  await waitFor(
+    () => evaluate('!document.querySelector(\'[data-test="waterfall-press"]\')'),
+    1_500,
+    'wrong-zone feedback clears on note-off',
+    25
+  )
+  const wrongZoneWaiting = await waitFor(async () => {
+    const state = await waterfallState()
+    return state?.frozen === 'true' && state.freezeReason === 'waiting' && state.position === 0 ? state : null
+  }, 5_000, 'timeline reaches bottom miss-wait after wrong zone press')
+  check(
+    '判定区按错后时间线继续前进到当前目标触底等待（未跳过目标/未卡在半空）',
+    wrongZoneWaiting !== null
+    && wrongZoneWaiting.visualBeat >= -0.002
+    && wrongZoneWaiting.currentMidi === '72'
+    && wrongZoneWaiting.frozen === 'true'
+    && wrongZoneWaiting.freezeReason === 'waiting',
+    `beat=${wrongZoneWaiting?.visualBeat} pos=${wrongZoneWaiting?.position} current=${wrongZoneWaiting?.currentMidi} state=${wrongZoneWaiting?.state}/${wrongZoneWaiting?.freezeReason}`
+  )
+
   await midiStep(72, 1, '73')
   await waitJudgmentReady(1, 'judgment ready for black key 73')
   await evaluate('window.__sendMidi(73)')
@@ -1121,17 +1164,21 @@ try {
   await evaluate('window.__sendMidi(48)')
   const lowWrong = await waitFor(async () => {
     const state = await waterfallState()
-    return state?.freezeReason === 'wrong' ? state : null
-  }, 5_000, 'low midi key wrong freeze')
+    return state?.pressedMidis === '48' && state.freezeReason !== 'wrong' && state.position === 6 ? state : null
+  }, 5_000, 'low midi key wrong press without wrong freeze')
   const lowWrongPressCount = await evaluate('document.querySelectorAll(\'[data-test="waterfall-press"]\').length')
   await evaluate('window.__sendMidiOff(48)')
+  const lowWrongWaiting = await waitFor(async () => {
+    const state = await waterfallState()
+    return state?.frozen === 'true' && state.freezeReason === 'waiting' && state.position === 6 ? state : null
+  }, 5_000, 'low wrong press timeline reaches bottom wait')
   await evaluate('window.__sendMidi(72)')
   const completed = await waitFor(async () => {
     const state = await waterfallState()
     return state?.phase === 'idle' && state.position === 0 && state.currentMidi === '72' ? state : null
   }, 8_000, 'waterfall completes after final chord')
   check(
-    '真实 MIDI 路径支持力度 0/note-off 忽略、同音重复推进、和弦目标、低音错键冻结与按键底部渐变高亮',
+    '真实 MIDI 路径支持力度 0/note-off 忽略、同音重复推进、和弦目标、低音错键不冻结时间线且按键底部渐变高亮',
     ignoredControls
     && blackPress !== null
     && blackPress.press.black === true
@@ -1152,10 +1199,14 @@ try {
     && lowWrong.currentMidi === '72,76'
     && lowWrong.pressedMidis === '48'
     && lowWrongPressCount === 0
+    && lowWrongWaiting !== null
+    && lowWrongWaiting.position === 6
+    && lowWrongWaiting.currentMidi === '72,76'
+    && lowWrongWaiting.freezeReason === 'waiting'
     && completed !== null
     && completed.total === 7
     && completed.textWithoutLabels === '',
-    `ignored=${ignoredControls} blackFlash=${blackPress?.press.rect.centerX.toFixed(1)}/${blackPress?.press.rect.width.toFixed(1)}/${blackPress?.press.rect.height.toFixed(1)}/${blackPress?.press.rect.bottom} grad=${blackPress?.press.backgroundImage} clear=${blackPressClear} repeatSeq=${beforeRepeat?.pressSequence}->${afterRepeat?.pressSequence} repeatClear=${repeatClear} low=${lowWrong?.position}/${lowWrong?.currentMidi}/${lowWrong?.pressedMidis}/${lowWrongPressCount} completed=${completed?.state}/${completed?.position}/${completed?.currentMidi}/${completed?.total}`
+    `ignored=${ignoredControls} blackFlash=${blackPress?.press.rect.centerX.toFixed(1)}/${blackPress?.press.rect.width.toFixed(1)}/${blackPress?.press.rect.height.toFixed(1)}/${blackPress?.press.rect.bottom} grad=${blackPress?.press.backgroundImage} clear=${blackPressClear} repeatSeq=${beforeRepeat?.pressSequence}->${afterRepeat?.pressSequence} repeatClear=${repeatClear} low=${lowWrong?.position}/${lowWrong?.currentMidi}/${lowWrong?.pressedMidis}/${lowWrongPressCount} lowWait=${lowWrongWaiting?.freezeReason}/${lowWrongWaiting?.position} completed=${completed?.state}/${completed?.position}/${completed?.currentMidi}/${completed?.total}`
   )
 
   await dispatchWaterfallKey('+')

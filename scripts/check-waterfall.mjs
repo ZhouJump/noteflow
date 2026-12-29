@@ -369,20 +369,20 @@ try {
   )
 
   let beat = waterfallStartBeat(0, 0)
-  beat = waterfallAdvanceBeat({ beat, deltaSeconds: 0.5, bpm: 120, currentOnset: 0, wrongPitches: [] })
+  beat = waterfallAdvanceBeat({ beat, deltaSeconds: 0.5, bpm: 120, currentOnset: 0 })
   const beforeCap = beat
-  beat = waterfallAdvanceBeat({ beat, deltaSeconds: 5, bpm: 120, currentOnset: 0, wrongPitches: [] })
+  beat = waterfallAdvanceBeat({ beat, deltaSeconds: 5, bpm: 120, currentOnset: 0 })
   const atCap = beat
-  const cappedAgain = waterfallAdvanceBeat({ beat, deltaSeconds: 1, bpm: 120, currentOnset: 0, wrongPitches: [] })
-  const wrongStall = waterfallAdvanceBeat({ beat: -1, deltaSeconds: 1, bpm: 120, currentOnset: 0, wrongPitches: [74] })
+  const cappedAgain = waterfallAdvanceBeat({ beat, deltaSeconds: 1, bpm: 120, currentOnset: 0 })
+  const wrongNotStalled = waterfallAdvanceBeat({ beat: -0.5, deltaSeconds: 0.1, bpm: 120, currentOnset: 0 })
   check(
-    'beat advances at BPM, stops exactly at current onset, and stalls on wrong pitches',
+    'beat advances at BPM, stops only at current onset, and wrong press does not stall mid-zone',
     beforeCap === -1
     && atCap === 0
     && cappedAgain === 0
-    && wrongStall === -1
-    && waterfallAdvanceBeat({ beat: -1, deltaSeconds: 1, bpm: 0, currentOnset: 0, wrongPitches: [] }) === -1,
-    `before=${beforeCap} cap=${atCap} again=${cappedAgain} wrong=${wrongStall}`
+    && wrongNotStalled === -0.3
+    && waterfallAdvanceBeat({ beat: -1, deltaSeconds: 1, bpm: 0, currentOnset: 0 }) === -1,
+    `before=${beforeCap} cap=${atCap} again=${cappedAgain} wrongNotStalled=${wrongNotStalled}`
   )
 
   let timelineBeat = waterfallStartBeat(0, 0)
@@ -391,31 +391,27 @@ try {
       beat: timelineBeat,
       deltaSeconds: 0.05,
       bpm: 120,
-      currentOnset: 0,
-      wrongPitches: []
+      currentOnset: 0
     })
   }
   const atLineBeat = timelineBeat
-  const wrongHoldBeat = waterfallAdvanceBeat({
-    beat: atLineBeat,
-    deltaSeconds: 1,
+  const afterWrongPressBeat = waterfallAdvanceBeat({
+    beat: -0.4,
+    deltaSeconds: 0.1,
     bpm: 120,
-    currentOnset: 0,
-    wrongPitches: [74]
+    currentOnset: 1
   })
   const afterAdvanceBeat = waterfallAdvanceBeat({
     beat: atLineBeat,
     deltaSeconds: 0.25,
     bpm: 120,
-    currentOnset: 1,
-    wrongPitches: []
+    currentOnset: 1
   })
   const earlyAdvanceBeat = waterfallAdvanceBeat({
     beat: 0.25,
     deltaSeconds: 0.1,
     bpm: 120,
-    currentOnset: 1,
-    wrongPitches: []
+    currentOnset: 1
   })
   check(
     'judgment zone opens only near the bottom edge and stays open at/after the hit point',
@@ -433,21 +429,21 @@ try {
   check(
     'waterfall timeline advances continuously across target changes without resetting or jumping',
     atLineBeat === 0
-    && wrongHoldBeat === 0
+    && afterWrongPressBeat === -0.2
     && afterAdvanceBeat === 0.5
     && afterAdvanceBeat > atLineBeat
     && 1 - afterAdvanceBeat < 1 - atLineBeat
     && earlyAdvanceBeat === 0.45,
-    `line=${atLineBeat} wrongHold=${wrongHoldBeat} next=${afterAdvanceBeat} early=${earlyAdvanceBeat}`
+    `line=${atLineBeat} wrongPress=${afterWrongPressBeat} next=${afterAdvanceBeat} early=${earlyAdvanceBeat}`
   )
 
   check(
-    'freeze reasons distinguish wrong presses, waiting at line, and inactive phases',
-    waterfallFreezeReason({ listening: false, visualBeat: 0, currentOnset: 0, wrongPitches: [] }) === null
-    && waterfallFreezeReason({ listening: true, visualBeat: -1, currentOnset: 0, wrongPitches: [] }) === null
-    && waterfallFreezeReason({ listening: true, visualBeat: 0, currentOnset: 0, wrongPitches: [] }) === 'waiting'
-    && waterfallFreezeReason({ listening: true, visualBeat: -1, currentOnset: 0, wrongPitches: [74] }) === 'wrong'
-    && waterfallFreezeReason({ listening: true, visualBeat: -1, currentOnset: null, wrongPitches: [] }) === null
+    'freeze reason is only bottom miss-wait; wrong presses never freeze the timeline',
+    waterfallFreezeReason({ listening: false, visualBeat: 0, currentOnset: 0 }) === null
+    && waterfallFreezeReason({ listening: true, visualBeat: -1, currentOnset: 0 }) === null
+    && waterfallFreezeReason({ listening: true, visualBeat: 0, currentOnset: 0 }) === 'waiting'
+    && waterfallFreezeReason({ listening: true, visualBeat: -0.2, currentOnset: 0 }) === null
+    && waterfallFreezeReason({ listening: true, visualBeat: -1, currentOnset: null }) === null
   )
 
   // ---- MIDI message parsing / discrete key behavior ----
@@ -531,16 +527,14 @@ try {
       beat: visualBeat,
       deltaSeconds: 0.05,
       bpm: 120,
-      currentOnset: snapshot.current?.onset ?? null,
-      wrongPitches: snapshot.wrongPitches
+      currentOnset: snapshot.current?.onset ?? null
     })
     elapsed += 1
   }
   const waitFreeze = waterfallFreezeReason({
     listening,
     visualBeat,
-    currentOnset: snapshot.current?.onset ?? null,
-    wrongPitches: snapshot.wrongPitches
+    currentOnset: snapshot.current?.onset ?? null
   })
   tracker.push(frame(74, 100))
   snapshot = tracker.push(frame(74, 140))
@@ -548,14 +542,12 @@ try {
     beat: visualBeat,
     deltaSeconds: 1,
     bpm: 120,
-    currentOnset: snapshot.current?.onset ?? null,
-    wrongPitches: snapshot.wrongPitches
+    currentOnset: snapshot.current?.onset ?? null
   })
   const wrongFreeze = waterfallFreezeReason({
     listening,
     visualBeat: frozenBeat,
-    currentOnset: snapshot.current?.onset ?? null,
-    wrongPitches: snapshot.wrongPitches
+    currentOnset: snapshot.current?.onset ?? null
   })
   const wrongPosition = snapshot.position
   const wrongLabel = snapshot.current?.label
@@ -567,23 +559,21 @@ try {
     beat: nextBeat,
     deltaSeconds: 0.5,
     bpm: 120,
-    currentOnset: snapshot.current?.onset ?? null,
-    wrongPitches: snapshot.wrongPitches
+    currentOnset: snapshot.current?.onset ?? null
   })
   const resumedFreeze = waterfallFreezeReason({
     listening,
     visualBeat: resumedBeat,
-    currentOnset: snapshot.current?.onset ?? null,
-    wrongPitches: snapshot.wrongPitches
+    currentOnset: snapshot.current?.onset ?? null
   })
   check(
-    'waterfall freezes at missed line and on wrong key, then resumes after correct key',
+    'waterfall waits at bottom for miss; wrong press does not freeze or advance until correct key',
     waitFreeze === 'waiting'
     && wrongPosition === 0
     && wrongLabel === 'C5'
     && wrongPitchesAfterWrong.join(',') === '74'
     && frozenBeat === visualBeat
-    && wrongFreeze === 'wrong'
+    && wrongFreeze === 'waiting'
     && snapshot.position === 1
     && snapshot.current?.label === 'D5'
     && snapshot.wrongPitches.length === 0
