@@ -496,9 +496,104 @@ try {
   )
   check('导入双谱表曲谱渲染出十三个音', renderedNotes === 13, `${renderedNotes} 个音符`)
 
-  await clickMenuItem('瀑布流模式')
+  const readToolbar = () => evaluate(`(() => {
+    const node = selector => document.querySelector(selector)
+    const iconOf = el => {
+      const icon = el?.querySelector('.iconify')
+      return (icon?.getAttribute('class') ?? '').split(/\\s+/).find(token => token.startsWith('i-lucide:')) ?? ''
+    }
+    const hit = selector => {
+      const el = node(selector)
+      if (!el) return false
+      const r = el.getBoundingClientRect()
+      if (r.width === 0 || r.height === 0) return false
+      const top = document.elementFromPoint((r.left + r.right) / 2, (r.top + r.bottom) / 2)
+      return top !== null && (top === el || el.contains(top))
+    }
+    const borderless = selector => {
+      const el = node(selector)
+      if (!el) return false
+      const style = getComputedStyle(el)
+      return ['Top', 'Right', 'Bottom', 'Left'].every(side =>
+        style['border' + side + 'Width'] === '0px' || style['border' + side + 'Style'] === 'none')
+        && style.boxShadow === 'none'
+    }
+    const view = node('[data-test="view-switch"]')
+    const rhythm = node('[data-test="rhythm-select"]')
+    return {
+      viewExists: Boolean(view),
+      viewIcon: iconOf(view),
+      viewLabel: (view?.textContent ?? '').trim(),
+      viewHit: hit('[data-test="view-switch"]'),
+      viewBorderless: borderless('[data-test="view-switch"]'),
+      rhythmExists: Boolean(rhythm),
+      rhythmText: (rhythm?.textContent ?? '').trim(),
+      rhythmHit: hit('[data-test="rhythm-select"]'),
+      rhythmBorderless: borderless('[data-test="rhythm-select"]'),
+      metronomeExists: Boolean(node('[data-test="metronome-toggle"]')),
+      metronomeHit: hit('[data-test="metronome-toggle"]'),
+      bpmExists: Boolean(node('[data-test="bpm-value"]')) && Boolean(node('[data-test="bpm-up"]')) && Boolean(node('[data-test="bpm-down"]')),
+      bpmHit: hit('[data-test="bpm-up"]'),
+      beatDots: document.querySelectorAll('[data-test="beat-dot"]').length,
+      handLeft: Boolean(node('[data-test="hand-left"]')),
+      handRight: Boolean(node('[data-test="hand-right"]')),
+      rightToggleHit: hit('[data-test="transport-toggle"]'),
+      rightStopExists: Boolean(node('[data-test="transport-stop"]')),
+      rightStopHit: hit('[data-test="transport-stop"]')
+    }
+  })()`)
+  const toolbarBefore = await readToolbar()
+  await click('[data-test="view-switch"]')
+  const waterfallOptionVisible = await waitFor(
+    () => evaluate('Boolean(document.querySelector(\'[data-test="view-option-waterfall"]\'))'),
+    5_000,
+    'left view-switch waterfall option'
+  )
+  const preEntryOptions = await evaluate(`({
+    jianpu: Boolean(document.querySelector('[data-test="view-option-jianpu"]')),
+    staff: Boolean(document.querySelector('[data-test="view-option-staff"]')),
+    waterfall: Boolean(document.querySelector('[data-test="view-option-waterfall"]')),
+    waterfallIcon: document.querySelector('[data-test="view-option-waterfall"] .iconify')?.getAttribute('class') ?? ''
+  })`)
+  await click('[data-test="view-option-waterfall"]')
   await waitFor(() => evaluate('Boolean(document.querySelector(\'[data-test="waterfall"]\'))'), 8_000, 'waterfall visible')
   await sleep(250)
+  const toolbarWaterfall = await readToolbar()
+  check(
+    '瀑布流入口移到左上谱子切换，左侧工具栏保留（隐藏左右手）且节奏型/显示按钮无边框，图标为钢琴竖线',
+    waterfallOptionVisible === true
+    && preEntryOptions.waterfall === true
+    && preEntryOptions.jianpu === true
+    && preEntryOptions.staff === true
+    && preEntryOptions.waterfallIcon.includes('waves')
+    && toolbarBefore.viewExists === true
+    && toolbarBefore.viewIcon === 'i-lucide:piano'
+    && toolbarBefore.viewBorderless === true
+    && toolbarBefore.rhythmExists === true
+    && toolbarBefore.rhythmBorderless === true
+    && toolbarBefore.handLeft === true
+    && toolbarBefore.handRight === true
+    && toolbarBefore.metronomeExists === true
+    && toolbarBefore.bpmExists === true
+    && toolbarWaterfall.viewExists === true
+    && toolbarWaterfall.viewIcon === 'i-lucide:piano'
+    && toolbarWaterfall.viewLabel === '瀑布流'
+    && toolbarWaterfall.viewHit === true
+    && toolbarWaterfall.viewBorderless === true
+    && toolbarWaterfall.rhythmExists === true
+    && toolbarWaterfall.rhythmHit === true
+    && toolbarWaterfall.rhythmBorderless === true
+    && toolbarWaterfall.metronomeExists === true
+    && toolbarWaterfall.metronomeHit === true
+    && toolbarWaterfall.bpmExists === true
+    && toolbarWaterfall.bpmHit === true
+    && toolbarWaterfall.beatDots === 4
+    && toolbarWaterfall.handLeft === false
+    && toolbarWaterfall.handRight === false
+    && toolbarWaterfall.rightToggleHit === true
+    && toolbarWaterfall.rightStopExists === true,
+    `before=${JSON.stringify(toolbarBefore)} waterfall=${JSON.stringify(toolbarWaterfall)} options=${JSON.stringify(preEntryOptions)}`
+  )
   const initial = await waterfallState()
   const initialNoteBackground = initial?.notes[0]?.background ?? ''
   const whiteLanes = (initial?.laneElements ?? []).filter(lane => !lane.black).sort((a, b) => a.rect.left - b.rect.left)
@@ -1254,6 +1349,37 @@ try {
     && reloadedView.pan === 64,
     `saved=${savedView?.zoom}/${savedView?.pan} reentered=${reenteredView?.zoom}/${reenteredView?.pan} stored=${storedRaw} reloaded=${reloadedView?.zoom}/${reloadedView?.pan}`
   )
+  await click('[data-test="view-switch"]')
+  const waterfallDialogOptions = await waitFor(async () => {
+    const options = await evaluate(`(() => {
+      const active = document.querySelector('[data-test="view-option-waterfall"]')
+      const staff = document.querySelector('[data-test="view-option-staff"]')
+      const jianpu = document.querySelector('[data-test="view-option-jianpu"]')
+      return active && staff && jianpu
+        ? { activeMark: active.querySelectorAll('.iconify').length >= 2, activeClass: active.className, staff: true, jianpu: true }
+        : null
+    })()`)
+    return options
+  }, 5_000, 'view dialog from waterfall')
+  await click('[data-test="view-option-staff"]')
+  await waitFor(() => evaluate('!document.querySelector(\'[data-test="waterfall"]\')'), 5_000, 'waterfall hidden by left view switch')
+  const staffRevealed = await waitFor(
+    () => evaluate('Boolean(document.querySelector(\'[data-test="score-surface"] [id^="nf-"]\'))'),
+    10_000,
+    'staff view after leaving waterfall via left switch'
+  )
+  check(
+    '瀑布流全屏下左上谱子切换仍可打开并切回乐谱视图，退出瀑布流',
+    waterfallDialogOptions !== null
+    && waterfallDialogOptions.activeMark === true
+    && waterfallDialogOptions.activeClass.includes('border-amber-500')
+    && waterfallDialogOptions.staff === true
+    && waterfallDialogOptions.jianpu === true
+    && staffRevealed === true,
+    `dialog=${JSON.stringify(waterfallDialogOptions)} staffRevealed=${staffRevealed}`
+  )
+  await clickMenuItem('瀑布流模式')
+  await waitFor(() => evaluate('Boolean(document.querySelector(\'[data-test="waterfall"]\'))'), 5_000, 'waterfall re-enter before escape')
   const escapeResult = await evaluate(`(() => {
     const event = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
     window.dispatchEvent(event)

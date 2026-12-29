@@ -5,16 +5,17 @@ import type { ScoreView } from '~/lib/db/annotations'
 import { MAX_BPM, MIN_BPM, RHYTHM_PATTERNS, rhythmLabel } from '~/lib/db/settings'
 
 /**
- * 左侧栏：视图切换、节拍器与声部筛选。
+ * 左侧栏：视图/模式切换、节拍器与声部筛选。
  *
- * 视图按钮只显示当前视图（简谱 / 五线谱 / 原图），点开后在对话框里切换；
- * 有图片页的曲谱才有原图可选。节拍器开关、节奏型、BPM 与拍点指示都留在
- * 这里，练习时不用离开乐谱。BPM 与节奏型都用对话框输入，移动端不会被
+ * 视图按钮显示当前视图（简谱 / 五线谱 / 原图）或瀑布流，点开后在对话框里
+ * 切换；有图片页的曲谱才有原图可选，瀑布流选项与乐谱视图放在同一组。
+ * 节拍器开关、节奏型、BPM 与拍点指示都留在这里，瀑布流全屏时也保持可见
+ * （只隐藏左右手声部筛选）。BPM 与节奏型都用对话框输入，移动端不会被
  * 软键盘顶开；声部筛选只在双手谱出现，左右手各有一个手形图标，激活时用
  * 与箭头一致的颜色。
  *
- * The view-switch button icon follows the current view (jianpu: list-music,
- * staff: music, image: image) while keeping its text label and aria-label.
+ * The view-switch button always uses the piano-key/vertical-lines icon; its
+ * text label still follows the active view or waterfall mode.
  */
 const props = defineProps<{
   view: ScoreView
@@ -28,6 +29,8 @@ const props = defineProps<{
   handMode: HandMode
   /** 曲谱里实际出现过的手序号。 */
   hands: Set<number>
+  /** Waterfall mode keeps every left-toolbar control except the hand switch. */
+  waterfall?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -37,28 +40,35 @@ const emit = defineEmits<{
   setBpm: [value: number]
   setRhythm: [beats: number, beatType: number]
   selectHand: [hand: number]
+  selectWaterfall: []
 }>()
 
-const VIEW_OPTIONS: readonly { view: ScoreView, label: string, icon: string }[] = [
-  { view: 'jianpu', label: '简谱', icon: 'i-lucide-list-music' },
-  { view: 'staff', label: '五线谱', icon: 'i-lucide-music' },
-  { view: 'image', label: '原图', icon: 'i-lucide-image' }
+type ViewSwitchValue = ScoreView | 'waterfall'
+
+const VIEW_ICON = 'i-lucide-piano'
+const VIEW_OPTIONS: readonly { value: ViewSwitchValue, label: string, icon: string }[] = [
+  { value: 'jianpu', label: '简谱', icon: 'i-lucide-list-music' },
+  { value: 'staff', label: '五线谱', icon: 'i-lucide-music' },
+  { value: 'image', label: '原图', icon: 'i-lucide-image' },
+  { value: 'waterfall', label: '瀑布流', icon: 'i-lucide-waves' }
 ]
 
 const viewOpen = ref(false)
-const currentViewOption = computed(() => VIEW_OPTIONS.find(option => option.view === props.view))
-const viewLabel = computed(() => currentViewOption.value?.label ?? '视图')
-const viewIcon = computed(() => currentViewOption.value?.icon ?? 'i-lucide-layout-grid')
+const currentViewOption = computed(() => VIEW_OPTIONS.find(option => option.value === props.view))
+const viewLabel = computed(() => (
+  props.waterfall ? '瀑布流' : currentViewOption.value?.label ?? '视图'
+))
 const viewOptions = computed(() => VIEW_OPTIONS
-  .filter(option => props.availableViews.includes(option.view))
+  .filter(option => option.value === 'waterfall' || props.availableViews.includes(option.value as ScoreView))
   .map(option => ({
     ...option,
-    active: option.view === props.view,
-    test: `view-option-${option.view}`
+    active: option.value === 'waterfall' ? props.waterfall : !props.waterfall && option.value === props.view,
+    test: `view-option-${option.value}`
   })))
 
-function chooseView(next: ScoreView): void {
-  emit('selectView', next)
+function chooseView(option: { value: ViewSwitchValue }): void {
+  if (option.value === 'waterfall') emit('selectWaterfall')
+  else emit('selectView', option.value)
   viewOpen.value = false
 }
 
@@ -145,10 +155,11 @@ function chooseRhythm(beats: number, beatType: number): void {
 <template>
   <aside
     class="sticky top-14 z-10 flex w-12 shrink-0 flex-col items-center gap-1 py-2"
+    :class="waterfall ? 'rounded-r-lg bg-default/85 backdrop-blur-sm' : ''"
     aria-label="节拍器与声部"
   >
     <RailButton
-      :icon="viewIcon"
+      :icon="VIEW_ICON"
       :label="viewLabel"
       test="view-switch"
       @press="viewOpen = true"
@@ -167,7 +178,7 @@ function chooseRhythm(beats: number, beatType: number): void {
 
     <button
       type="button"
-      class="w-11 rounded-md border border-default bg-default py-1 text-[13px] font-semibold text-default tabular-nums hover:bg-elevated"
+      class="w-11 rounded-md py-1 text-[13px] font-semibold text-default tabular-nums hover:bg-elevated"
       aria-label="切换节奏型"
       data-test="rhythm-select"
       @click="rhythmOpen = true"
@@ -228,7 +239,7 @@ function chooseRhythm(beats: number, beatType: number): void {
     </div>
 
     <div
-      v-if="hands.size >= 2"
+      v-if="hands.size >= 2 && !waterfall"
       class="flex w-12 flex-col items-center gap-1"
       aria-label="声部筛选"
     >
@@ -324,14 +335,14 @@ function chooseRhythm(beats: number, beatType: number): void {
         <div class="grid gap-2">
           <button
             v-for="option in viewOptions"
-            :key="option.view"
+            :key="option.value"
             type="button"
             class="flex items-center justify-between rounded-lg border px-4 py-3 text-left transition-colors"
             :class="option.active
               ? 'border-amber-500 bg-amber-50 text-amber-900'
               : 'border-default text-default hover:bg-elevated'"
             :data-test="option.test"
-            @click="chooseView(option.view)"
+            @click="chooseView(option)"
           >
             <span class="flex items-center gap-2 text-lg font-semibold">
               <UIcon

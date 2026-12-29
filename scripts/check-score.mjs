@@ -1029,7 +1029,7 @@ try {
 
   // ---- 视图切换：图片曲谱可在原图、简谱与五线谱之间切换 ----
   // UIcon renders a CSS-mode `.iconify` span carrying the icon class
-  // (`i-lucide:image`, `i-lucide:list-music`, `i-lucide:music`), so inspect its
+  // (constant `i-lucide:piano` for the view/waterfall switch), so inspect its
   // rendered class token together with the visible label.
   const switchState = () => evaluate(`(() => {
     const button = document.querySelector('[data-test="view-switch"]')
@@ -1062,10 +1062,10 @@ try {
       layersMatch
     }
   })()`)
-  const initialSwitch = await waitSwitchState('i-lucide:image', '原图', 'image view switch icon')
+  const initialSwitch = await waitSwitchState('i-lucide:piano', '原图', 'image view switch icon')
   check(
-    '原图视图切换按钮图标正确',
-    initialSwitch.icon === 'i-lucide:image' && initialSwitch.label === '原图',
+    '视图切换按钮使用钢琴竖线图标并显示当前原图视图',
+    initialSwitch.icon === 'i-lucide:piano' && initialSwitch.label === '原图',
     `${initialSwitch.icon} / ${initialSwitch.label}`
   )
 
@@ -1074,14 +1074,15 @@ try {
     const options = await evaluate(`({
       jianpu: Boolean(document.querySelector('[data-test="view-option-jianpu"]')),
       staff: Boolean(document.querySelector('[data-test="view-option-staff"]')),
-      image: Boolean(document.querySelector('[data-test="view-option-image"]'))
+      image: Boolean(document.querySelector('[data-test="view-option-image"]')),
+      waterfall: Boolean(document.querySelector('[data-test="view-option-waterfall"]'))
     })`)
-    return options.jianpu && options.staff && options.image ? options : null
+    return options.jianpu && options.staff && options.image && options.waterfall ? options : null
   }, 10_000, 'view options')
   check(
-    '视图切换列出简谱、五线谱与原图',
-    viewOptions.jianpu === true && viewOptions.staff === true && viewOptions.image === true,
-    '简谱 / 五线谱 / 原图'
+    '视图切换列出简谱、五线谱、原图与瀑布流',
+    viewOptions.jianpu === true && viewOptions.staff === true && viewOptions.image === true && viewOptions.waterfall === true,
+    '简谱 / 五线谱 / 原图 / 瀑布流'
   )
   await click('[data-test="view-option-jianpu"]')
   const jianpuView = await waitFor(async () => {
@@ -1098,10 +1099,10 @@ try {
     && jianpuMobileLayout.layerCount === 2,
     `${jianpuMobileLayout.scrollWidth} / ${jianpuMobileLayout.innerWidth}${jianpuMobileLayout.layersMatch ? '' : '，批注层不贴合'}`
   )
-  const jianpuSwitch = await waitSwitchState('i-lucide:list-music', '简谱', 'jianpu view switch icon')
+  const jianpuSwitch = await waitSwitchState('i-lucide:piano', '简谱', 'jianpu view switch icon')
   check(
-    '简谱视图切换按钮图标随视图变化',
-    jianpuSwitch.icon === 'i-lucide:list-music' && jianpuSwitch.label === '简谱',
+    '简谱视图下视图切换按钮保持钢琴竖线图标并显示简谱',
+    jianpuSwitch.icon === 'i-lucide:piano' && jianpuSwitch.label === '简谱',
     `${jianpuSwitch.icon} / ${jianpuSwitch.label}`
   )
 
@@ -1131,10 +1132,10 @@ try {
     && staffMobileLayout.layerCount === 2,
     `${staffMobileLayout.scrollWidth} / ${staffMobileLayout.innerWidth}${staffMobileLayout.layersMatch ? '' : '，批注层不贴合'}`
   )
-  const staffSwitch = await waitSwitchState('i-lucide:music', '五线谱', 'staff view switch icon')
+  const staffSwitch = await waitSwitchState('i-lucide:piano', '五线谱', 'staff view switch icon')
   check(
-    '五线谱视图切换按钮图标随视图变化',
-    staffSwitch.icon === 'i-lucide:music' && staffSwitch.label === '五线谱',
+    '五线谱视图下视图切换按钮保持钢琴竖线图标并显示五线谱',
+    staffSwitch.icon === 'i-lucide:piano' && staffSwitch.label === '五线谱',
     `${staffSwitch.icon} / ${staffSwitch.label}`
   )
 
@@ -1159,10 +1160,10 @@ try {
     && imageMobileLayout.layerCount === 2,
     `${imageMobileLayout.scrollWidth} / ${imageMobileLayout.innerWidth}${imageMobileLayout.layersMatch ? '' : '，批注层不贴合'}`
   )
-  const imageSwitch = await waitSwitchState('i-lucide:image', '原图', 'image view switch icon again')
+  const imageSwitch = await waitSwitchState('i-lucide:piano', '原图', 'image view switch icon again')
   check(
-    '原图视图切换按钮图标随视图恢复',
-    imageSwitch.icon === 'i-lucide:image' && imageSwitch.label === '原图',
+    '原图视图下视图切换按钮保持钢琴竖线图标并显示原图',
+    imageSwitch.icon === 'i-lucide:piano' && imageSwitch.label === '原图',
     `${imageSwitch.icon} / ${imageSwitch.label}`
   )
 

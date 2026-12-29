@@ -724,6 +724,8 @@ function toggleWaterfallMode(): void {
 function switchView(next: ScoreView): void {
   if (!allowedViews.value.includes(next)) return
   view.value = next
+  // Choosing a score view from the left toolbar also exits fullscreen waterfall mode.
+  if (waterfallMode.value) setWaterfallMode(false)
 }
 
 function openInputDialog(preference = false): void {
@@ -1435,7 +1437,10 @@ const menuItems = computed(() => {
           :metronome-on="metronomeOn"
           :hand-mode="settings.handMode"
           :hands="practiceHands"
+          :waterfall="waterfallActive"
+          :style="waterfallActive ? { zIndex: 50 } : undefined"
           @select-view="switchView"
+          @select-waterfall="toggleWaterfallMode"
           @toggle-metronome="toggleMetronome"
           @adjust-bpm="adjustBpm"
           @set-bpm="setBpm"
