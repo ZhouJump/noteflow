@@ -32,6 +32,7 @@ import {
 import type { RecognitionStaff, RecognitionSymbol } from '~/lib/homr/recognition'
 import { buildDisplayXml } from '~/lib/musicxml/display'
 import { readMusicXmlSource, type MusicXmlNote, type ParsedMusicXml } from '~/lib/musicxml/document'
+import { filterTrebleNotes, waterfallCoverage } from '~/lib/waterfall'
 
 /**
  * 曲谱页（手机优先）：整份曲谱从上往下排开，播放/练习/评分推进时自动滚动到当前目标。
@@ -78,6 +79,8 @@ const tool = ref<'pen' | 'eraser' | null>(null)
 const persistError = ref<string | null>(null)
 /** 顶部 tab 选中的演奏模式；播放/暂停只操作当前模式。 */
 const mode = ref<'playback' | 'practice' | 'score'>('practice')
+/** 瀑布流模式（练习的一种轨道视图）：只跟随高音谱号声部。 */
+const waterfallMode = ref(false)
 /** 当前乐谱视图：加载完成后按有没有图片页取默认值（原图或五线谱）。 */
 const view = ref<ScoreView>('image')
 const {
@@ -424,8 +427,17 @@ const effectiveHandMode = computed<HandMode>(() => (
   practiceHands.value.size >= 2 ? settings.value.handMode : 'both'
 ))
 
-const practice = usePractice(() => notes.value, {
-  handMode: () => effectiveHandMode.value,
+/** 瀑布流只显示/跟随高音谱号音符；低音谱号与其他谱号声部不参与。 */
+const waterfallTrebleNotes = computed(() => filterTrebleNotes(notes.value))
+const waterfallTargets = computed(() => buildPracticeTargets(waterfallTrebleNotes.value))
+const waterfallCoverageInfo = computed(() => waterfallCoverage(notes.value))
+const practiceNotes = computed(() => (
+  waterfallMode.value ? waterfallTrebleNotes.value : notes.value
+))
+
+const practice = usePractice(() => practiceNotes.value, {
+  // 瀑布流模式下只跟随高音谱号声部，不再按左右手筛选，避免左手筛选把高音谱号目标滤空。
+  handMode: () => (waterfallMode.value ? 'both' : effectiveHandMode.value),
   onComplete: () => {
     toast.add({
       title: '练习完成',
@@ -449,7 +461,7 @@ const practiceTargets = computed<{ index: number, hand: number }[]>(() => {
 const practiceHintAnchors = computed<{ pageIndex: number, index: number }[]>(() => {
   const snapshot = practiceSnapshot.value
   const target = snapshot?.current
-  if (mode.value !== 'practice' || snapshot?.phase !== 'listening' || target === null || target === undefined) {
+  if (waterfallMode.value || mode.value !== 'practice' || snapshot?.phase !== 'listening' || target === null || target === undefined) {
     return []
   }
   const refs: { pageIndex: number, index: number }[] = []
@@ -523,6 +535,13 @@ const playbackSnapshot = playback.snapshot
 const playbackOn = playback.active
 
 const focusMode = computed(() => practiceOn.value || scoringOn.value || playbackOn.value)
+
+/** 瀑布流模式下没有高音谱号音符时不允许开始练习。 */
+const canStartCurrent = computed(() => (
+  mode.value === 'practice' && waterfallMode.value
+    ? waterfallTargets.value.length > 0
+    : notes.value.length > 0
+))
 
 /** 当前模式要标出的音符：播放/练习/评分互斥，由顶部 tab 决定显示哪一边。 */
 const activeTargets = computed<{ index: number, hand: number }[]>(() => {
@@ -661,6 +680,7 @@ function toggleMetronome(): void {
 function selectMode(next: 'playback' | 'practice' | 'score'): void {
   if (mode.value === next) return
   if (practiceOn.value) stopPractice()
+  if (next !== 'practice') waterfallMode.value = false
   if (scoringPhase.value !== 'idle') scoring.reset()
   if (playbackOn.value) playback.stop()
   metronomeWasRunning = false
@@ -669,6 +689,28 @@ function selectMode(next: 'playback' | 'practice' | 'score'): void {
   closeSoundDialog()
   mode.value = next
   resetRowFollow()
+}
+
+/** 从右上角 ⋯ 菜单进入/退出瀑布流模式；进入时切到练习模式并重置旧会话。 */
+function setWaterfallMode(enabled: boolean): void {
+  if (waterfallMode.value === enabled) return
+  if (practiceOn.value) stopPractice()
+  waterfallMode.value = enabled
+  if (!enabled) return
+  if (mode.value !== 'practice') {
+    if (scoringPhase.value !== 'idle') scoring.reset()
+    if (playbackOn.value) playback.stop()
+    metronomeWasRunning = false
+    playbackMetronomeWasRunning = false
+    closeInputDialog()
+    closeSoundDialog()
+    mode.value = 'practice'
+  }
+  resetRowFollow()
+}
+
+function toggleWaterfallMode(): void {
+  setWaterfallMode(!waterfallMode.value)
 }
 
 /** 切换乐谱视图：只改变显示与当前批注范围，不打断正在进行的演奏。 */
@@ -1042,6 +1084,7 @@ function followScope(pageIndex: number): Element | null {
 }
 
 function scrollToFollowRow(index: number): void {
+  if (waterfallMode.value) return
   const ref = noteRefs.value[index]
   if (ref === undefined) return
   const page = followScope(ref.pageIndex)
@@ -1064,6 +1107,7 @@ function scrollToFollowRow(index: number): void {
 }
 
 function followActiveTarget(): void {
+  if (waterfallMode.value) return
   const target = activeTargets.value[0]
   if (target === undefined) return
   const index = target.index
@@ -1231,6 +1275,11 @@ const menuItems = computed(() => {
       onSelect: () => openInputDialog(true)
     }],
     [{
+      label: waterfallMode.value ? '退出瀑布流模式' : '瀑布流模式',
+      icon: 'i-lucide-waves',
+      onSelect: toggleWaterfallMode
+    }],
+    [{
       label: `播放音色：${soundLabel}`,
       icon: 'i-lucide-music',
       onSelect: () => openSoundDialog(true)
@@ -1387,7 +1436,18 @@ const menuItems = computed(() => {
             />
           </div>
 
-          <template v-if="view === 'image' && hasPages">
+          <template v-if="mode === 'practice' && waterfallMode">
+            <WaterfallTrack
+              :targets="waterfallTargets"
+              :snapshot="practiceSnapshot"
+              :bpm="settings.bpm"
+              :all-note-count="waterfallCoverageInfo.total"
+              :treble-note-count="waterfallCoverageInfo.treble"
+              :bass-note-count="waterfallCoverageInfo.bass"
+            />
+          </template>
+
+          <template v-else-if="view === 'image' && hasPages">
             <div
               v-for="page in pageViews"
               :key="page.pageId"
@@ -1542,7 +1602,7 @@ const menuItems = computed(() => {
           :playback-phase="playbackPhase"
           :practice-phase="practicePhase"
           :score-phase="scoringPhase"
-          :can-start="notes.length > 0"
+          :can-start="canStartCurrent"
           :tool="tool"
           :can-undo="canUndo"
           :has-annotations="hasAnnotations"
@@ -1593,7 +1653,7 @@ const menuItems = computed(() => {
       </div>
 
       <PracticeHint
-        v-if="mode === 'practice'"
+        v-if="mode === 'practice' && !waterfallMode"
         :snapshot="practiceSnapshot"
         :view="view"
         :key-fifths="practiceHintKeyFifths"

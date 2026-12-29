@@ -15,6 +15,8 @@
     "check:tracker": "node scripts/check-tracker.mjs",
     "check:jianpu": "node scripts/check-jianpu.mjs",
     "check:hint": "node scripts/check-hint.mjs",
+    "check:waterfall": "node scripts/check-waterfall.mjs",
+    "check:waterfall:browser": "node scripts/check-waterfall-browser.mjs",
     "check:piano": "node scripts/check-piano.mjs",
     "check:violin": "node scripts/check-violin.mjs",
     "check:practice": "node scripts/check-practice.mjs",

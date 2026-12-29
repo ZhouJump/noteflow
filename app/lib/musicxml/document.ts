@@ -14,6 +14,9 @@ export interface MusicXmlPitch {
   octave: number
 }
 
+/** Clef classification attached to each note from its part/staff attributes. */
+export type MusicXmlClef = 'treble' | 'bass' | 'other'
+
 export interface MusicXmlNote {
   /** `<note>` 在文档中的顺序（跨 part 连续编号）。 */
   index: number
@@ -24,6 +27,8 @@ export interface MusicXmlNote {
   measureIndex: number
   voice: string
   staff: number
+  /** Clef active for this note's staff at its position in the score, when known. */
+  clef?: MusicXmlClef
   isRest: boolean
   isChord: boolean
   isGrace: boolean
@@ -150,6 +155,8 @@ export function readMusicXml(document: Document): ParsedMusicXml {
     // 以 divisions 为单位：backup / forward 会来回移动，和弦音不推进时钟。
     let clock = 0
     let lastNoteStart = 0
+    // Clef per staff for this part; updated by `<attributes>` as measures progress.
+    const staffClefs = new Map<number, MusicXmlClef>()
 
     measures.forEach((measure, measurePosition) => {
       const measureNumber = measure.getAttribute('number') ?? String(measurePosition + 1)
@@ -170,6 +177,15 @@ export function readMusicXml(document: Document): ParsedMusicXml {
               timeSignature = { beats: Number(beats), beatType: Number(beatType) }
             }
           }
+          for (const clef of child.children) {
+            if (clef.nodeName !== 'clef') continue
+            const staff = Number(clef.getAttribute('number') ?? '1') || 1
+            const sign = childText(clef, 'sign')?.toUpperCase() ?? ''
+            const line = Number(childText(clef, 'line') ?? '0') || 0
+            if (sign === 'G' && (line === 0 || line === 2)) staffClefs.set(staff, 'treble')
+            else if (sign === 'F' && (line === 0 || line === 4)) staffClefs.set(staff, 'bass')
+            else staffClefs.set(staff, 'other')
+          }
           continue
         }
         if (child.nodeName === 'backup' || child.nodeName === 'forward') {
@@ -188,14 +204,16 @@ export function readMusicXml(document: Document): ParsedMusicXml {
           if (!isGrace) clock += duration
         }
         const dots = [...child.children].filter(element => element.nodeName === 'dot').length
-        notes.push({
+        const staff = Number(childText(child, 'staff') ?? '1') || 1
+        const clef = staffClefs.get(staff)
+        const note: MusicXmlNote = {
           index: notes.length,
           id: child.getAttribute('id'),
           partId,
           measureNumber,
           measureIndex: measurePosition + 1,
           voice: childText(child, 'voice') ?? '',
-          staff: Number(childText(child, 'staff') ?? '1') || 1,
+          staff,
           isRest: directChild(child, 'rest') !== null,
           isChord,
           isGrace,
@@ -212,7 +230,9 @@ export function readMusicXml(document: Document): ParsedMusicXml {
           ),
           onset: start / divisions,
           offsetInMeasure: (start - measureStart) / divisions
-        })
+        }
+        if (clef !== undefined) note.clef = clef
+        notes.push(note)
       }
     })
   }
