@@ -383,6 +383,49 @@ try {
     `before=${beforeCap} cap=${atCap} again=${cappedAgain} wrong=${wrongStall}`
   )
 
+  let timelineBeat = waterfallStartBeat(0, 0)
+  for (let stepIndex = 0; stepIndex < 40; stepIndex += 1) {
+    timelineBeat = waterfallAdvanceBeat({
+      beat: timelineBeat,
+      deltaSeconds: 0.05,
+      bpm: 120,
+      currentOnset: 0,
+      wrongPitches: []
+    })
+  }
+  const atLineBeat = timelineBeat
+  const wrongHoldBeat = waterfallAdvanceBeat({
+    beat: atLineBeat,
+    deltaSeconds: 1,
+    bpm: 120,
+    currentOnset: 0,
+    wrongPitches: [74]
+  })
+  const afterAdvanceBeat = waterfallAdvanceBeat({
+    beat: atLineBeat,
+    deltaSeconds: 0.25,
+    bpm: 120,
+    currentOnset: 1,
+    wrongPitches: []
+  })
+  const earlyAdvanceBeat = waterfallAdvanceBeat({
+    beat: 0.25,
+    deltaSeconds: 0.1,
+    bpm: 120,
+    currentOnset: 1,
+    wrongPitches: []
+  })
+  check(
+    'waterfall timeline advances continuously across target changes without resetting or jumping',
+    atLineBeat === 0
+    && wrongHoldBeat === 0
+    && afterAdvanceBeat === 0.5
+    && afterAdvanceBeat > atLineBeat
+    && 1 - afterAdvanceBeat < 1 - atLineBeat
+    && earlyAdvanceBeat === 0.45,
+    `line=${atLineBeat} wrongHold=${wrongHoldBeat} next=${afterAdvanceBeat} early=${earlyAdvanceBeat}`
+  )
+
   check(
     'freeze reasons distinguish wrong presses, waiting at line, and inactive phases',
     waterfallFreezeReason({ listening: false, visualBeat: 0, currentOnset: 0, wrongPitches: [] }) === null

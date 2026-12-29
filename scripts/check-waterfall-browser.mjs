@@ -736,6 +736,8 @@ try {
   await sleep(450)
   const stillWrong = await waterfallState()
   const wrongNote = stillWrong?.notes.find(note => note.current) ?? null
+  const beforeCorrectBeat = stillWrong?.visualBeat ?? Number.NaN
+  const beforeCorrectNextNote = stillWrong?.notes.find(note => note.midi === 73) ?? null
   check(
     '按错音立即在对应轨道底部高亮并冻结等待当前目标，不推进进度且高亮自动清除',
     wrongPress !== null
@@ -784,6 +786,21 @@ try {
   const boundary73 = whiteLanes[0].rect.left + whiteGap
   const advancedBlackLanes = (advanced?.laneElements ?? []).filter(lane => lane.black)
   check(
+    '按对按键推进时瀑布流时间线连续，剩余音符保持位置继续下落而不跳回顶部',
+    advanced !== null
+    && stillWrong !== null
+    && advanced.visualBeat >= beforeCorrectBeat - 0.02
+    && advanced.visualBeat <= 1.2
+    && closeTo(advanced.visualBeat - beforeCorrectBeat, 0, 0.8)
+    && beforeCorrectNextNote !== null
+    && advancedNote !== null
+    && advancedNote.midi === 73
+    && advancedNote.rect.bottom >= beforeCorrectNextNote.rect.bottom - 8
+    && advancedNote.rect.bottom > 300
+    && advancedNote.rect.bottom < 844,
+    `beat=${beforeCorrectBeat}->${advanced?.visualBeat} nextNoteBottom=${beforeCorrectNextNote?.rect.bottom.toFixed(1)}->${advancedNote?.rect.bottom.toFixed(1)} noteTop=${advancedNote?.rect.top.toFixed(1)}`
+  )
+  check(
     '按对当前目标时对应白键轨道底部高亮、冻结解除并推进到下一个高音谱号音（黑键音符居中变窄下落）',
     correctPress !== null
     && closeTo(correctPress.press.rect.left, whiteLanes[0].rect.left + whiteWidth * noteInsetRatio, 1.5)
@@ -818,7 +835,7 @@ try {
   await sleep(400)
   const pausedStill = await waterfallState()
   await click('[data-test="transport-toggle"]')
-  await waitFor(async () => {
+  const resumedState = await waitFor(async () => {
     const state = await waterfallState()
     return state?.phase === 'listening' ? state : null
   }, 8_000, 'waterfall resumed')
@@ -834,6 +851,8 @@ try {
     && paused.position === 1
     && pausedStill !== null
     && closeTo(pausedStill.visualBeat, pausedBeat, 0.002)
+    && resumedState !== null
+    && resumedState.visualBeat >= pausedBeat - 0.05
     && stopped !== null
     && stopped.state === 'idle'
     && stopped.position === 0

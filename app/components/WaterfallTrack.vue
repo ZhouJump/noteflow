@@ -198,13 +198,31 @@ function prunePressFlashes(now: number): void {
 }
 
 watch(
-  [phase, currentTargetIndex],
-  ([nextPhase, nextPosition], [previousPhase, previousPosition]) => {
-    if (nextPhase === 'listening' && (previousPhase !== 'listening' || nextPosition !== previousPosition)) {
-      visualBeat.value = waterfallStartBeat(currentOnset.value, props.targets[0]?.onset ?? 0)
+  [phase, currentTargetIndex, currentOnset],
+  ([nextPhase, nextPosition, nextOnset], [previousPhase, previousPosition, previousOnset]) => {
+    if (nextPhase === 'listening') {
+      if (previousPhase !== 'listening') {
+        // Resume keeps the current timeline position; only fresh starts/restarts reset lookahead.
+        if (previousPhase === 'paused') return
+        visualBeat.value = waterfallStartBeat(nextOnset, props.targets[0]?.onset ?? 0)
+        return
+      }
+      if (nextPosition !== previousPosition) {
+        // A correct key advances the target on the same continuous song timeline: keep
+        // visualBeat unchanged so remaining notes stay where they are and continue smoothly.
+        // Only a backward seek to an earlier target needs to rewind the lookahead.
+        if (
+          nextOnset !== null
+          && previousOnset !== null
+          && nextOnset < previousOnset - 1e-6
+        ) {
+          visualBeat.value = waterfallStartBeat(nextOnset, props.targets[0]?.onset ?? 0)
+        }
+        return
+      }
       return
     }
-    if (nextPhase !== 'listening' && (nextPhase === 'idle' || nextPhase === 'error')) {
+    if (nextPhase === 'idle' || nextPhase === 'error') {
       visualBeat.value = waterfallPreviewBeat(props.targets)
     }
   }
