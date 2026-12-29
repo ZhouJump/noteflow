@@ -585,6 +585,32 @@ try {
     && poly.seek(0).wrongPitches.length === 0
     && poly.seek(0).activityAt === null
   )
+  const repeatedSingle = new PracticeTracker([target])
+  repeatedSingle.push(pcmFrame(62, 3000))
+  repeatedSingle.push(pcmFrame(62, 3040))
+  repeatedSingle.push(pcmFrame(64, 3100))
+  const latestSingleWrong = repeatedSingle.push(pcmFrame(64, 3140))
+  check(
+    'single tracker replaces prior wrong note with latest wrong press',
+    latestSingleWrong.outcome === 'unmatched'
+    && latestSingleWrong.wrongPitches.join(',') === '64',
+    latestSingleWrong.wrongPitches.join(',')
+  )
+  const pressed = new PracticeTracker([target])
+  const firstWrong = pressed.push({ frequency: null, clarity: 1, rms: 0.05, at: 4000, pitches: [62], onsets: [62] })
+  const heldWrong = pressed.push({ frequency: null, clarity: 1, rms: 0.05, at: 4040, pitches: [62], onsets: [] })
+  const secondWrong = pressed.push({ frequency: null, clarity: 1, rms: 0.05, at: 4080, pitches: [62, 64], onsets: [64] })
+  const chordWrong = pressed.push({ frequency: null, clarity: 1, rms: 0.05, at: 4120, pitches: [65, 69], onsets: [65, 69] })
+  const lastWrong = pressed.push({ frequency: null, clarity: 1, rms: 0.05, at: 4160, pitches: [67], onsets: [67] })
+  check(
+    'polyphonic tracker replaces previous wrong press and keeps simultaneous wrong notes',
+    firstWrong.wrongPitches.join(',') === '62'
+    && heldWrong.wrongPitches.join(',') === '62'
+    && secondWrong.wrongPitches.join(',') === '64'
+    && chordWrong.wrongPitches.join(',') === '65,69'
+    && lastWrong.wrongPitches.join(',') === '67',
+    `${firstWrong.wrongPitches.join(',')} / ${heldWrong.wrongPitches.join(',')} / ${secondWrong.wrongPitches.join(',')} / ${chordWrong.wrongPitches.join(',')} / ${lastWrong.wrongPitches.join(',')}`
+  )
 
   // ---- Placement: above/below and never intersecting the row ----
   const hint = { width: 240, height: 80 }

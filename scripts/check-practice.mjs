@@ -1649,11 +1649,22 @@ try {
   )
   await screenshot('practice-hint-staff-wrong.png')
 
-  // Low wrong notes (D3/E3) make the ledger heuristic switch to bass clef
-  // and keep the wrong pitches as ordered sequential noteheads, not a chord.
+  // Low wrong notes (D3/E3) make the ledger heuristic switch to bass clef.
+  // Consecutive wrong presses replace the previous wrong display, so only the
+  // latest wrong press (here E3) should remain visible.
   // (C2 is filtered by the low-accompaniment guard; C3 would count as an
   // octave match for C4 and clear the previous wrong pitch.)
   await evaluate('window.__sendMidi(50)')
+  const latestWrong = await waitFor(async () => {
+    const value = await evaluate(`(() => {
+      const hint = document.querySelector('[data-test="practice-hint"]')
+      if (!hint || hint.getAttribute('data-reason') !== 'wrong' || hint.getAttribute('data-view') !== 'staff') return null
+      const wrongs = [...hint.querySelectorAll('[data-test="practice-hint-staff"] svg [data-test="practice-hint-wrong"]')]
+        .map(el => Number(el.getAttribute('data-midi')))
+      return wrongs.length === 1 ? wrongs[0] : null
+    })()`)
+    return value === 50 ? value : null
+  }, 8_000, 'latest wrong press replaces previous')
   await evaluate('window.__sendMidi(52)')
   const bassHint = await waitFor(async () => {
     const state = await evaluate(`(() => {
@@ -1664,7 +1675,7 @@ try {
       const svg = staffContainer.querySelector('svg')
       if (!svg || svg.getAttribute('data-clef') !== 'bass') return null
       const wrongEls = [...svg.querySelectorAll('[data-test="practice-hint-wrong"]')]
-      if (wrongEls.length < 3) return null
+      if (wrongEls.length !== 1 || Number(wrongEls[0]?.getAttribute('data-midi')) !== 52) return null
       const staff = svg.querySelector('g.staff')
       const staffRows = staff
         ? [...staff.children]
@@ -1761,8 +1772,9 @@ try {
     return state
   }, 8_000, 'bass practice hint')
   check(
-    '低音自动切到低音谱号，误按音按顺序分列且 C/G 标记随谱号对齐',
-    bassHint.reason === 'wrong'
+    '低音自动切到低音谱号，连续误按只显示最新误按音且 C/G 标记随谱号对齐',
+    latestWrong === 50
+    && bassHint.reason === 'wrong'
     && bassHint.clefAttr === 'bass'
     && bassHint.svgClefAttr === 'bass'
     && bassHint.bassClefGlyph === true
@@ -1784,11 +1796,11 @@ try {
     && bassHint.targets.length === 2
     && bassHint.targets.map(entry => entry.midi).sort((a, b) => a - b).join(',') === '60,72'
     && new Set(bassHint.targets.map(entry => entry.x)).size === 1
-    && bassHint.wrongs.length === 3
-    && bassHint.wrongs.map(entry => entry.midi).join(',') === '50,52,62'
-    && bassHint.wrongs.every((entry, index) => index === 0 || entry.x > bassHint.wrongs[index - 1].x + 5)
+    && bassHint.wrongs.length === 1
+    && bassHint.wrongs[0].midi === 52
+    && bassHint.wrongs[0].label === 'E3'
     && bassHint.wrongs.every(entry => entry.fill === 'rgb(220, 38, 38)'),
-    `clef=${bassHint.clefAttr}/${bassHint.svgClefAttr} glyph=${bassHint.bassClefGlyph} markers=${bassHint.markers.map(entry => `${entry.label}@y${entry.centerY}/期望${Math.round(bassHint.expectedY[entry.label] ?? 0)}`).join(' ')} wrongs=${bassHint.wrongs.map(entry => `${entry.label}@x${entry.x}`).join(' ')} targets=${bassHint.targets.map(entry => `${entry.midi}@x${entry.x}`).join(' ')}`
+    `first=${latestWrong} clef=${bassHint.clefAttr}/${bassHint.svgClefAttr} glyph=${bassHint.bassClefGlyph} markers=${bassHint.markers.map(entry => `${entry.label}@y${entry.centerY}/期望${Math.round(bassHint.expectedY[entry.label] ?? 0)}`).join(' ')} wrongs=${bassHint.wrongs.map(entry => `${entry.label}@x${entry.x}`).join(' ')} targets=${bassHint.targets.map(entry => `${entry.midi}@x${entry.x}`).join(' ')}`
   )
   await screenshot('practice-hint-staff-bass.png')
 

@@ -216,7 +216,7 @@ export interface TrackerUpdate {
   total: number
   matched: number
   octaveMatches: number
-  /** Wrong MIDI pitches heard since the last correct hit / target advance. */
+  /** Wrong MIDI pitches from the most recent wrong press (latest press only). */
   wrongPitches: number[]
   /** Latest detected input/onset timestamp, or null before input or after rearm/seek. */
   activityAt: number | null
@@ -399,7 +399,7 @@ export class PracticeTracker {
     if (match === null) {
       const jump = this.findJump()
       if (jump !== null) return this.performJump(jump, midi)
-      this.recordWrong(midi)
+      this.setWrongPitches([midi])
       return this.report('unmatched')
     }
 
@@ -471,6 +471,15 @@ export class PracticeTracker {
       ? active.filter(pitch => !this.previousTargetPitches.has(pitch) || !previous.has(pitch))
       : active.filter(pitch => frame.onsets?.includes(pitch) === true || !previous.has(pitch))
     const usable = fired
+    // Wrong notes from this press: newly fired/onset pitches, or new wrong
+    // pitches in the active set when onsets are unavailable. Replaces the
+    // previous wrong display instead of accumulating across presses.
+    const firedWrong = active.filter(pitch => (
+      !target.pitches.includes(pitch)
+      && (frame.onsets === undefined
+        ? !previous.has(pitch)
+        : frame.onsets?.includes(pitch) === true || !previous.has(pitch))
+    ))
 
     let heard = false
     for (const hand of target.hands) {
@@ -491,21 +500,25 @@ export class PracticeTracker {
         if (!target.pitches.includes(pitch) && this.heardRun[this.heardRun.length - 1] !== pitch) {
           this.heardRun.push(pitch)
         }
-        if (!target.pitches.includes(pitch)) this.recordWrong(pitch)
       }
+      if (firedWrong.length > 0) this.setWrongPitches(firedWrong)
       if (this.heardRun.length > 24) this.heardRun.splice(0, this.heardRun.length - 24)
       const recovered = this.recover()
       if (recovered !== null) return recovered
       return this.report('unmatched')
     }
 
-    this.wrongPitches = []
     this.lastMatchAt = frame.at
     this.lastAdvanceAt = frame.at
     this.lastHandAt = frame.at
     this.recent = [...this.recent.slice(-(PracticeTracker.JUMP_WINDOW - 1)), this.lastMidi ?? target.pitches[0] ?? 0]
 
-    if (this.handHits.size < target.hands.length) return this.report('partial')
+    if (this.handHits.size < target.hands.length) {
+      this.setWrongPitches(firedWrong)
+      return this.report('partial')
+    }
+
+    this.wrongPitches = []
 
     const octave = this.handOctave
     this.matched += 1
@@ -667,14 +680,14 @@ export class PracticeTracker {
     return this.report(this.done ? 'done' : 'jumped')
   }
 
-  private recordWrong(pitch: number): void {
-    if (!Number.isFinite(pitch)) return
-    const value = Math.round(pitch)
-    if (this.wrongPitches.includes(value)) return
-    this.wrongPitches.push(value)
-    if (this.wrongPitches.length > 6) {
-      this.wrongPitches.splice(0, this.wrongPitches.length - 6)
+  /** Replace the displayed wrong notes with the notes from one press. */
+  private setWrongPitches(pitches: readonly number[]): void {
+    const unique = new Set<number>()
+    for (const pitch of pitches) {
+      if (!Number.isFinite(pitch)) continue
+      unique.add(Math.round(pitch))
     }
+    this.wrongPitches = [...unique].sort((left, right) => left - right)
   }
 
   /**
