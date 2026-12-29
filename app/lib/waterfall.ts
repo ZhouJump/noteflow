@@ -24,8 +24,10 @@ export const WATERFALL_PAN_FRACTION = 0.35
 export const WATERFALL_BLACK_KEY_WIDTH_RATIO = 0.62
 /** 下落音符块相对所在琴键宽度左右各收进的比例，保证左右留白对称。 */
 export const WATERFALL_NOTE_HORIZONTAL_INSET_RATIO = 0.06
-/** 按键时轨道底部高亮的持续时间（毫秒）。 */
+/** 按键时轨道底部高亮的持续时间（毫秒，麦克风瞬时反馈）。 */
 export const WATERFALL_PRESS_FLASH_MS = 220
+/** 底部判定区窗口：目标到达底边前多少拍内按键才参与对错判定。 */
+export const WATERFALL_JUDGMENT_WINDOW_BEATS = 0.3
 
 const WHITE_PITCH_CLASSES = new Set([0, 2, 4, 5, 7, 9, 11])
 const BLACK_PITCH_CLASSES = new Set([1, 3, 6, 8, 10])
@@ -381,6 +383,17 @@ export function waterfallPreviewBeat(targets: readonly PracticeTarget[]): number
 export function waterfallStartBeat(currentOnset: number | null, firstOnset: number): number {
   const onset = currentOnset ?? firstOnset
   return onset - WATERFALL_LOOKAHEAD_BEATS
+}
+
+/** 当前目标是否已进入底部判定区（提前 window 拍开启，到达底边后保持打开）。 */
+export function waterfallInJudgmentZone(
+  visualBeat: number,
+  currentOnset: number | null,
+  windowBeats = WATERFALL_JUDGMENT_WINDOW_BEATS
+): boolean {
+  if (currentOnset === null || !Number.isFinite(currentOnset) || !Number.isFinite(visualBeat)) return false
+  const windowValue = Number.isFinite(windowBeats) ? Math.max(0, windowBeats) : WATERFALL_JUDGMENT_WINDOW_BEATS
+  return visualBeat >= currentOnset - windowValue - 1e-6
 }
 
 export type WaterfallFreezeReason = 'wrong' | 'waiting'

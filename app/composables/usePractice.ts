@@ -35,7 +35,10 @@ export type PracticeEngine = 'idle' | 'polyphonic' | 'single'
 
 export interface PracticePressState {
   midi: number
-  correct: boolean
+  /** true = correct hit, false = wrong key, null = not judged (outside judgment zone). */
+  correct: boolean | null
+  /** Practice target index this press was classified against. */
+  targetIndex: number
   sequence: number
 }
 
@@ -70,7 +73,7 @@ const FRAME_MS = 30
 
 export function usePractice(
   notes: () => MusicXmlNote[],
-  options: { handMode?: () => HandMode, onComplete?: () => void } = {}
+  options: { handMode?: () => HandMode, onComplete?: () => void, judgmentGate?: () => boolean } = {}
 ) {
   const phase = ref<PracticePhase>('idle')
   const error = ref<string | null>(null)
@@ -108,14 +111,28 @@ export function usePractice(
     return target?.pitches.some(pitch => pitch === midi || Math.abs(pitch - midi) === 12) ?? false
   }
 
+  function inputInJudgmentZone(): boolean {
+    return options.judgmentGate?.() ?? true
+  }
+
+  function quietTrackerFrame(at: number, heldMidis?: number[]) {
+    return { frequency: null, clarity: 0, rms: 0, at, heldMidis }
+  }
+
   /** MIDI held key: keep feedback until note-off, refresh sequence on retrigger. */
-  function recordMidiPress(midi: number, target: PracticeTarget | null): void {
+  function recordMidiPress(
+    midi: number,
+    target: PracticeTarget | null,
+    targetIndex: number,
+    judged: boolean
+  ): void {
     if (!Number.isFinite(midi)) return
     const rounded = Math.round(midi)
     pressSequence += 1
     const entry: PracticePressState = {
       midi: rounded,
-      correct: target?.pitches.includes(rounded) ?? false,
+      correct: judged ? (target?.pitches.includes(rounded) ?? false) : null,
+      targetIndex,
       sequence: pressSequence
     }
     pressStates = [...pressStates.filter(item => item.midi !== rounded), entry]
@@ -134,13 +151,19 @@ export function usePractice(
   }
 
   /** Microphone onset: transient feedback replaced by the latest detected press. */
-  function recordTransientPress(pitches: readonly number[], target: PracticeTarget | null): void {
+  function recordTransientPress(
+    pitches: readonly number[],
+    target: PracticeTarget | null,
+    targetIndex: number,
+    judged: boolean
+  ): void {
     const next = normalizePitches(pitches)
     if (next.length === 0) return
     pressSequence += 1
     pressStates = next.map(midi => ({
       midi,
-      correct: targetAccepts(target, midi),
+      correct: judged ? targetAccepts(target, midi) : null,
+      targetIndex,
       sequence: pressSequence
     }))
     pressedPitches = next
@@ -197,7 +220,7 @@ export function usePractice(
       ? ''
       : Math.floor(update.activityAt / 250)
     const pressKey = pressStates
-      .map(item => `${item.midi}:${item.correct ? 1 : 0}:${item.sequence}`)
+      .map(item => `${item.midi}:${item.targetIndex}:${item.correct === null ? 'n' : item.correct ? '1' : '0'}:${item.sequence}`)
       .join(',')
     const key = [
       update.position,
@@ -242,15 +265,27 @@ export function usePractice(
       }
       midi = session
       running = true
+      let midiPressAllowed = true
       const tick = (): void => {
         if (!running || tracker === null || token !== generation) return
         const at = performance.now()
         const frame = session.frame(at)
+        let trackerFrame = frame
         if (frame.keyOnset === true && frame.midi !== undefined) {
-          recordMidiPress(frame.midi, tracker.state().current)
+          midiPressAllowed = inputInJudgmentZone()
+          const current = tracker.state()
+          recordMidiPress(
+            frame.midi,
+            midiPressAllowed ? current.current : null,
+            current.position,
+            midiPressAllowed
+          )
+          if (!midiPressAllowed) trackerFrame = quietTrackerFrame(at, frame.heldMidis)
+        } else if (frame.midi !== undefined && !midiPressAllowed) {
+          trackerFrame = quietTrackerFrame(at, frame.heldMidis)
         }
         if (frame.heldMidis !== undefined) syncHeldMidis(frame.heldMidis)
-        const update = tracker.push(frame)
+        const update = tracker.push(trackerFrame)
         publish(update)
         if (update.done) return
         // 扣掉处理本身的耗时，稳定地按 FRAME_MS 取帧，不让延迟越积越多。
@@ -296,21 +331,43 @@ export function usePractice(
     // 等待有上限（模型和 ORT 首次要下十几 MB），拿不到就当场退回单音检测。
     running = true
     engine.value = 'polyphonic'
+    let previousMicPitches = new Set<number>()
+    const suppressedMicPitches = new Set<number>()
     try {
       live = await startLivePitch(audioContext, source, (frames) => {
         if (!running || tracker === null || token !== generation) return
         // 一次推理会带回好几帧，逐帧推进；完成后的帧不再需要。
         for (const event of frames) {
-          if (event.onsets !== undefined && event.onsets.length > 0) {
-            recordTransientPress(event.onsets, tracker.state().current)
+          const allowed = inputInJudgmentZone()
+          const onsets = event.onsets ?? []
+          const activeSet = new Set(event.pitches)
+          for (const pitch of [...suppressedMicPitches]) {
+            if (!activeSet.has(pitch)) suppressedMicPitches.delete(pitch)
           }
+          const newPitches = event.pitches.filter(pitch => !previousMicPitches.has(pitch))
+          if (!allowed) {
+            for (const pitch of [...onsets, ...newPitches]) suppressedMicPitches.add(pitch)
+          }
+          if (onsets.length > 0) {
+            const current = tracker.state()
+            const judgedPitches = onsets.filter(pitch => !suppressedMicPitches.has(pitch))
+            if (judgedPitches.length > 0) {
+              recordTransientPress(judgedPitches, current.current, current.position, true)
+            } else {
+              recordTransientPress(onsets, null, current.position, false)
+            }
+          }
+          previousMicPitches = activeSet
+          const feedPitches = event.pitches.filter(pitch => !suppressedMicPitches.has(pitch))
+          const feedOnsets = onsets.filter(pitch => !suppressedMicPitches.has(pitch))
+          const hasSignal = feedPitches.length > 0 || feedOnsets.length > 0
           const update = tracker.push({
             frequency: null,
             clarity: 1,
-            rms: event.rms,
+            rms: hasSignal ? event.rms : 0,
             at: event.at,
-            pitches: event.pitches,
-            onsets: event.onsets
+            pitches: feedPitches,
+            onsets: feedOnsets
           })
           publish(update)
           if (update.done) return
@@ -343,6 +400,7 @@ export function usePractice(
 
     const frame = new Float32Array(analyser.fftSize)
     running = true
+    let suppressedMicMidi: number | null = null
     const tick = (): void => {
       if (!running || tracker === null || token !== generation) return
       analyser.getFloatTimeDomainData(frame)
@@ -353,19 +411,29 @@ export function usePractice(
       }
       const rms = Math.sqrt(energy / frame.length)
       const [frequency, clarity] = detector.findPitch(frame, audioContext.sampleRate)
-      if (frequency > 0 && clarity >= 0.6 && rms >= 0.0015) {
-        const detected = Math.round(midiForFrequency(frequency))
-        if (detected !== lastMicMidi) recordTransientPress([detected], tracker.state().current)
+      const usable = frequency > 0 && clarity >= 0.6 && rms >= 0.0015
+      const detected = usable ? Math.round(midiForFrequency(frequency)) : null
+      if (detected !== null) {
+        if (detected !== lastMicMidi) {
+          const allowed = inputInJudgmentZone()
+          suppressedMicMidi = allowed ? null : detected
+          const current = tracker.state()
+          recordTransientPress(
+            [detected],
+            allowed ? current.current : null,
+            current.position,
+            allowed
+          )
+        }
         lastMicMidi = detected
       } else if (rms < 0.0008) {
         lastMicMidi = null
+        suppressedMicMidi = null
       }
-      const update = tracker.push({
-        frequency: frequency > 0 ? frequency : null,
-        clarity,
-        rms,
-        at
-      })
+      const blocked = suppressedMicMidi !== null && detected === suppressedMicMidi
+      const update = tracker.push(blocked
+        ? { frequency: null, clarity: 0, rms: 0, at }
+        : { frequency: frequency > 0 ? frequency : null, clarity, rms, at })
       publish(update)
       if (update.done) return
       // 扣掉分析本身的耗时，稳定地按 FRAME_MS 取帧，不让延迟越积越多。

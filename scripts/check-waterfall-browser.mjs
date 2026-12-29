@@ -273,6 +273,7 @@ const waterfallState = () => evaluate(`(() => {
   const notes = [...root.querySelectorAll('[data-test="waterfall-note"]')].map(el => ({
     midi: Number(el.getAttribute('data-midi')),
     current: el.getAttribute('data-current') === 'true',
+    hit: el.getAttribute('data-hit') === 'true',
     targetIndex: Number(el.getAttribute('data-target-index')),
     duration: Number(el.getAttribute('data-duration')),
     rect: rectOf(el),
@@ -298,6 +299,7 @@ const waterfallState = () => evaluate(`(() => {
     midi: Number(el.getAttribute('data-midi')),
     black: el.getAttribute('data-black') === 'true',
     correct: el.getAttribute('data-correct') === 'true',
+    correctAttr: el.getAttribute('data-correct') ?? '',
     sequence: Number(el.getAttribute('data-sequence') ?? 0),
     rect: rectOf(el),
     background: getComputedStyle(el).backgroundColor,
@@ -338,6 +340,8 @@ const waterfallState = () => evaluate(`(() => {
     maxMidi: Number(root.getAttribute('data-max-midi')),
     blackKeyRatio: Number(root.getAttribute('data-black-key-ratio')),
     noteInsetRatio: Number(root.getAttribute('data-note-inset-ratio')),
+    judgmentReady: root.getAttribute('data-judgment-ready') ?? '',
+    judgmentWindowBeats: Number(root.getAttribute('data-judgment-window-beats')),
     hitEdge: root.getAttribute('data-hit-edge'),
     zoom: Number(root.getAttribute('data-zoom')),
     pan: Number(root.getAttribute('data-pan')),
@@ -448,6 +452,19 @@ function gradientUsesColor(image, channels) {
     && text.includes('to top')
     && new RegExp(`rgba?\\(\\s*${rgbPattern}`).test(text)
     && new RegExp(`rgba\\(\\s*${rgbPattern}\\s*,\\s*0\\s*\\)`).test(text)
+}
+
+function colorChannels(value) {
+  const match = /rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)/.exec(String(value ?? '').toLowerCase())
+  return match ? [Number(match[1]), Number(match[2]), Number(match[3])] : null
+}
+
+function isGreenish(channels) {
+  return channels !== null && channels[1] > channels[0] && channels[1] > channels[2]
+}
+
+function isReddish(channels) {
+  return channels !== null && channels[0] > channels[1] && channels[0] > channels[2]
 }
 
 let report
@@ -590,12 +607,22 @@ try {
     `whiteGaps=${currentNoteGapLeft.toFixed(2)}/${currentNoteGapRight.toFixed(2)} white=${currentNote?.rect.width.toFixed(1)} blackCenter=${initialCSharpNote?.rect.centerX.toFixed(1)} line1=${line1?.rect.centerX} blackWidth=${initialCSharpNote?.rect.width.toFixed(1)} heights=${currentNote?.rect.height.toFixed(1)}/${initialCSharpNote?.rect.height.toFixed(1)} pxPerBeat=${pxPerBeat.toFixed(1)} durations=${currentNote?.duration}/${initialCSharpNote?.duration}`
   )
 
+  const readPressColors = () => evaluate(`(() => {
+    const style = getComputedStyle(document.documentElement)
+    return {
+      correct: style.getPropertyValue('--nf-waterfall-press-correct').trim(),
+      wrong: style.getPropertyValue('--nf-waterfall-press-wrong').trim()
+    }
+  })()`)
+  const lightPressColors = await readPressColors()
   await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'dark' }] })
   await sleep(450)
   const darkTheme = await waterfallState()
+  const darkPressColors = await readPressColors()
   await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'light' }] })
   await sleep(350)
   const lightRestored = await waterfallState()
+  const restoredPressColors = await readPressColors()
   const lightLaneFill = initial?.laneElements[0]?.background ?? ''
   const darkLaneFill = darkTheme?.laneElements[0]?.background ?? ''
   const lightLineStroke = laneLines[0]?.background ?? ''
@@ -617,8 +644,14 @@ try {
     && (colorAlpha(lightLaneFill) ?? 1) > 0 && (colorAlpha(lightLaneFill) ?? 1) < 1
     && (colorAlpha(darkLaneFill) ?? 1) > 0 && (colorAlpha(darkLaneFill) ?? 1) < 1
     && (colorAlpha(lightLineStroke) ?? 1) > 0 && (colorAlpha(lightLineStroke) ?? 1) < 1
-    && (colorAlpha(darkLineStroke) ?? 1) > 0 && (colorAlpha(darkLineStroke) ?? 1) < 1,
-    `light fill=${lightLaneFill} line=${lightLineStroke}; dark fill=${darkLaneFill} line=${darkLineStroke}; restored=${lightRestored?.laneElements[0]?.background}/${lightRestored?.lines[0]?.background} darkClass=${darkTheme?.htmlClass}`
+    && (colorAlpha(darkLineStroke) ?? 1) > 0 && (colorAlpha(darkLineStroke) ?? 1) < 1
+    && isGreenish(colorChannels(lightPressColors.correct))
+    && isReddish(colorChannels(lightPressColors.wrong))
+    && isGreenish(colorChannels(darkPressColors.correct))
+    && isReddish(colorChannels(darkPressColors.wrong))
+    && restoredPressColors.correct === lightPressColors.correct
+    && restoredPressColors.wrong === lightPressColors.wrong,
+    `light fill=${lightLaneFill} line=${lightLineStroke} pressCorrect=${lightPressColors.correct} pressWrong=${lightPressColors.wrong}; dark fill=${darkLaneFill} line=${darkLineStroke} pressCorrect=${darkPressColors.correct} pressWrong=${darkPressColors.wrong}; restored=${lightRestored?.laneElements[0]?.background}/${lightRestored?.lines[0]?.background} darkClass=${darkTheme?.htmlClass}`
   )
   await screenshot('waterfall-fullscreen-idle.png')
 
@@ -697,6 +730,67 @@ try {
     const state = await waterfallState()
     return state?.phase === 'listening' ? state : null
   }, 10_000, 'waterfall listening')
+  const listeningStart = await waterfallState()
+  await evaluate('window.__sendMidi(74)')
+  const earlyWrongPress = await waitFor(async () => {
+    const state = await waterfallState()
+    const press = state?.presses.find(entry => entry.midi === 74) ?? null
+    return press && state ? { press, state } : null
+  }, 1_500, 'early wrong press feedback', 20)
+  await evaluate('window.__sendMidiOff(74)')
+  await waitFor(
+    () => evaluate('!document.querySelector(\'[data-test="waterfall-press"]\')'),
+    1_500,
+    'early wrong feedback clears',
+    25
+  )
+  await evaluate('window.__sendMidi(72)')
+  const earlyCorrectPress = await waitFor(async () => {
+    const state = await waterfallState()
+    const press = state?.presses.find(entry => entry.midi === 72) ?? null
+    return press && state ? { press, state } : null
+  }, 1_500, 'early correct press feedback', 20)
+  const earlyCorrectState = earlyCorrectPress?.state ?? null
+  await evaluate('window.__sendMidiOff(72)')
+  await waitFor(
+    () => evaluate('!document.querySelector(\'[data-test="waterfall-press"]\')'),
+    1_500,
+    'early correct feedback clears',
+    25
+  )
+  await sleep(120)
+  const earlyStill = await waterfallState()
+  const earlyNote = earlyCorrectState?.notes.find(note => note.targetIndex === 0) ?? null
+  check(
+    '进入底部判定区前的按键不参与判定：不冻结不推进、音符不变绿，底部只显示中性按键反馈',
+    listeningStart !== null
+    && listeningStart.judgmentReady === 'false'
+    && listeningStart.judgmentWindowBeats === 0.3
+    && earlyWrongPress !== null
+    && earlyWrongPress.press.correctAttr === 'pending'
+    && gradientUsesColor(earlyWrongPress.press.backgroundImage, [100, 116, 139])
+    && earlyWrongPress.state.position === 0
+    && earlyWrongPress.state.currentMidi === '72'
+    && earlyWrongPress.state.frozen === 'false'
+    && earlyWrongPress.state.freezeReason === ''
+    && earlyWrongPress.state.notes.some(note => note.targetIndex === 0 && note.hit === false && note.className.includes('bg-amber-'))
+    && earlyCorrectPress !== null
+    && earlyCorrectPress.press.correctAttr === 'pending'
+    && gradientUsesColor(earlyCorrectPress.press.backgroundImage, [100, 116, 139])
+    && earlyCorrectState !== null
+    && earlyCorrectState.position === 0
+    && earlyCorrectState.currentMidi === '72'
+    && earlyCorrectState.frozen === 'false'
+    && earlyCorrectState.freezeReason === ''
+    && earlyCorrectState.notes.some(note => note.targetIndex === 0 && note.hit === false && note.className.includes('bg-amber-'))
+    && earlyNote !== null
+    && earlyNote.hit === false
+    && earlyStill !== null
+    && earlyStill.position === 0
+    && earlyStill.frozen === 'false'
+    && earlyStill.visualBeat > (listeningStart.visualBeat ?? 0),
+    `start=${listeningStart?.visualBeat}/${listeningStart?.judgmentReady} earlyWrong=${earlyWrongPress?.press.correctAttr}/${earlyWrongPress?.state.frozen}/${earlyWrongPress?.state.position} earlyCorrect=${earlyCorrectPress?.press.correctAttr}/${earlyCorrectState?.frozen}/${earlyCorrectState?.position} beat=${listeningStart?.visualBeat}->${earlyStill?.visualBeat} noteHit=${earlyNote?.hit}`
+  )
   const frozenWaiting = await waitFor(async () => {
     const state = await waterfallState()
     return state?.frozen === 'true' && state.freezeReason === 'waiting' ? state : null
@@ -844,6 +938,8 @@ try {
     25
   )
   const advancedNote = advanced?.notes.find(note => note.current) ?? null
+  const hitNote = advanced?.notes.find(note => note.targetIndex === 0) ?? null
+  const hitNoteDomCount = await evaluate('document.querySelectorAll(\'[data-test="waterfall-note"][data-target-index="0"]\').length')
   const whiteWidthAdvanced = advanced?.stageRect && advanced.whiteCount > 0
     ? (Math.min(390, advanced.rect.width) / advanced.whiteCount) * advanced.zoom
     : 0
@@ -865,7 +961,7 @@ try {
     `beat=${beforeCorrectBeat}->${advanced?.visualBeat} nextNoteBottom=${beforeCorrectNextNote?.rect.bottom.toFixed(1)}->${advancedNote?.rect.bottom.toFixed(1)} noteTop=${advancedNote?.rect.top.toFixed(1)}`
   )
   check(
-    '按对当前目标时整条白键轨道底部显示绿色向上渐变并保持到 note-off，冻结解除并推进到下一个高音谱号音（黑键音符居中变窄下落）',
+    '按对当前目标时命中音符块保留在 DOM 并变绿（不移除），底部白键轨道显示绿色向上渐变并保持到 note-off，推进到下一个音（黑键居中变窄下落）',
     correctPress !== null
     && correctPress.press.correct === true
     && closeTo(correctPress.press.rect.left, whiteLanes[0].rect.left, 1.5)
@@ -884,8 +980,18 @@ try {
     && advanced.frozen === 'false'
     && advancedBlackLanes.length === 0
     && advanced.laneElements.length === 3
+    && hitNoteDomCount === 1
+    && hitNote !== null
+    && hitNote.midi === 72
+    && hitNote.hit === true
+    && hitNote.current === false
+    && hitNote.className.includes('bg-emerald-')
+    && !hitNote.className.includes('bg-amber-')
+    && hitNote.rect.top < (advanced.stageRect?.bottom ?? 0) - 20
     && advancedNote !== null
     && advancedNote.midi === 73
+    && advancedNote.hit === false
+    && advancedNote.className.includes('bg-amber-')
     && closeTo(advancedNote.rect.width, whiteWidthAdvanced * 0.62 * (1 - 2 * noteInsetRatio), 1.5)
     && advancedNote.rect.width < whiteWidthAdvanced * 0.8
     && closeTo(advancedNote.rect.centerX, boundary73, 1)
@@ -893,7 +999,7 @@ try {
     && advancedNote.duration === 2
     && closeTo(advancedNote.rect.height, 2 * pxPerBeat, 1.5)
     && advancedNote.background === initialNoteBackground,
-    `flash=${correctPress?.press.rect.left.toFixed(1)}/${correctPress?.press.rect.width.toFixed(1)}/${correctPress?.press.rect.height.toFixed(1)} grad=${correctPress?.press.backgroundImage} held=${correctHeldPress !== null} clear=${correctFlashClear} pos=${advanced?.position} current=${advanced?.currentMidi} note=${advancedNote?.rect.left.toFixed(1)}/${advancedNote?.rect.width.toFixed(1)} center=${advancedNote?.rect.centerX.toFixed(1)} boundary=${boundary73} blackLanes=${advancedBlackLanes.length} white=${whiteWidthAdvanced.toFixed(1)} height=${advancedNote?.rect.height.toFixed(1)}/expected=${(2 * pxPerBeat).toFixed(1)}`
+    `flash=${correctPress?.press.rect.left.toFixed(1)}/${correctPress?.press.rect.width.toFixed(1)}/${correctPress?.press.rect.height.toFixed(1)} grad=${correctPress?.press.backgroundImage} held=${correctHeldPress !== null} clear=${correctFlashClear} pos=${advanced?.position} current=${advanced?.currentMidi} hitNote=${hitNoteDomCount}/${hitNote?.hit}/${hitNote?.className} hitTop=${hitNote?.rect.top.toFixed(1)} note=${advancedNote?.rect.left.toFixed(1)}/${advancedNote?.rect.width.toFixed(1)} center=${advancedNote?.rect.centerX.toFixed(1)} boundary=${boundary73} blackLanes=${advancedBlackLanes.length} white=${whiteWidthAdvanced.toFixed(1)} height=${advancedNote?.rect.height.toFixed(1)}/expected=${(2 * pxPerBeat).toFixed(1)}`
   )
 
   await click('[data-test="transport-toggle"]')
@@ -953,7 +1059,13 @@ try {
     && afterVelocityZero.pressSequence === seqStart.pressSequence
     && afterNoteOff.pressSequence === seqStart.pressSequence
 
+  const waitJudgmentReady = (position, label) => waitFor(async () => {
+    const state = await waterfallState()
+    return state?.position === position && state.judgmentReady === 'true' ? state : null
+  }, 12_000, label)
+
   const midiStep = async (midi, expectedPosition, expectedCurrent) => {
+    await waitJudgmentReady(expectedPosition - 1, `judgment ready before ${midi}`)
     await evaluate(`window.__sendMidi(${midi})`)
     const state = await waitFor(async () => {
       const current = await waterfallState()
@@ -965,6 +1077,7 @@ try {
   }
 
   await midiStep(72, 1, '73')
+  await waitJudgmentReady(1, 'judgment ready for black key 73')
   await evaluate('window.__sendMidi(73)')
   const blackPress = await waitFor(async () => {
     const state = await waterfallState()
@@ -984,6 +1097,7 @@ try {
   )
   await midiStep(74, 3, '76')
   await midiStep(76, 4, '72')
+  await waitJudgmentReady(4, 'judgment ready for repeated C5')
   const beforeRepeat = await waterfallState()
   await evaluate('window.__sendMidi(72)')
   const repeatPress = await waitFor(async () => {
@@ -1003,6 +1117,7 @@ try {
     25
   )
   await midiStep(72, 6, '72,76')
+  await waitJudgmentReady(6, 'judgment ready for low wrong key')
   await evaluate('window.__sendMidi(48)')
   const lowWrong = await waitFor(async () => {
     const state = await waterfallState()

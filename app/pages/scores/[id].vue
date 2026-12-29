@@ -81,6 +81,8 @@ const persistError = ref<string | null>(null)
 const mode = ref<'playback' | 'practice' | 'score'>('practice')
 /** 瀑布流模式（练习的一种轨道视图）：只跟随高音谱号声部。 */
 const waterfallMode = ref(false)
+/** Handle exposed by WaterfallTrack to gate judging to the bottom judgment zone. */
+const waterfallRef = ref<{ isJudgmentReady: () => boolean } | null>(null)
 /** 当前乐谱视图：加载完成后按有没有图片页取默认值（原图或五线谱）。 */
 const view = ref<ScoreView>('image')
 const {
@@ -438,6 +440,8 @@ const practiceNotes = computed(() => (
 const practice = usePractice(() => practiceNotes.value, {
   // 瀑布流模式下只跟随高音谱号声部，不再按左右手筛选，避免左手筛选把高音谱号目标滤空。
   handMode: () => (waterfallMode.value ? 'both' : effectiveHandMode.value),
+  // Waterfall only judges keys once the current target enters the bottom judgment zone.
+  judgmentGate: () => !waterfallMode.value || (waterfallRef.value?.isJudgmentReady() ?? false),
   onComplete: () => {
     toast.add({
       title: '练习完成',
@@ -1455,6 +1459,7 @@ const menuItems = computed(() => {
 
           <template v-if="waterfallActive">
             <WaterfallTrack
+              ref="waterfallRef"
               :targets="waterfallTargets"
               :snapshot="practiceSnapshot"
               :bpm="settings.bpm"

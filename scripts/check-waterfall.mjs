@@ -42,6 +42,7 @@ const {
   waterfallAdvanceBeat,
   waterfallCoverage,
   waterfallFreezeReason,
+  waterfallInJudgmentZone,
   waterfallLaneForMidi,
   waterfallLaneRange,
   waterfallNoteHeight,
@@ -53,6 +54,7 @@ const {
   waterfallViewStorageKey,
   sanitizeStoredWaterfallView,
   WATERFALL_BLACK_KEY_WIDTH_RATIO,
+  WATERFALL_JUDGMENT_WINDOW_BEATS,
   WATERFALL_LOOKAHEAD_BEATS,
   WATERFALL_NOTE_HORIZONTAL_INSET_RATIO,
   WATERFALL_PAN_FRACTION,
@@ -415,6 +417,19 @@ try {
     currentOnset: 1,
     wrongPitches: []
   })
+  check(
+    'judgment zone opens only near the bottom edge and stays open at/after the hit point',
+    WATERFALL_JUDGMENT_WINDOW_BEATS > 0
+    && waterfallInJudgmentZone(-2, 0) === false
+    && waterfallInJudgmentZone(0 - WATERFALL_JUDGMENT_WINDOW_BEATS - 0.01, 0) === false
+    && waterfallInJudgmentZone(0 - WATERFALL_JUDGMENT_WINDOW_BEATS, 0) === true
+    && waterfallInJudgmentZone(-0.1, 0) === true
+    && waterfallInJudgmentZone(0, 0) === true
+    && waterfallInJudgmentZone(0.5, 0) === true
+    && waterfallInJudgmentZone(-0.5, null) === false,
+    `window=${WATERFALL_JUDGMENT_WINDOW_BEATS} early=${waterfallInJudgmentZone(-2, 0)} edge=${waterfallInJudgmentZone(-WATERFALL_JUDGMENT_WINDOW_BEATS, 0)} bottom=${waterfallInJudgmentZone(0, 0)}`
+  )
+
   check(
     'waterfall timeline advances continuously across target changes without resetting or jumping',
     atLineBeat === 0

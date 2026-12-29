@@ -18,6 +18,8 @@
   --nf-waterfall-press-correct-fade: rgba(22, 163, 74, 0);
   --nf-waterfall-press-wrong: rgba(220, 38, 38, 0.82);
   --nf-waterfall-press-wrong-fade: rgba(220, 38, 38, 0);
+  --nf-waterfall-press-neutral: rgba(100, 116, 139, 0.78);
+  --nf-waterfall-press-neutral-fade: rgba(100, 116, 139, 0);
 }
 
 .dark {
@@ -33,6 +35,8 @@
   --nf-waterfall-press-correct-fade: rgba(74, 222, 128, 0);
   --nf-waterfall-press-wrong: rgba(248, 113, 113, 0.78);
   --nf-waterfall-press-wrong-fade: rgba(248, 113, 113, 0);
+  --nf-waterfall-press-neutral: rgba(148, 163, 184, 0.75);
+  --nf-waterfall-press-neutral-fade: rgba(148, 163, 184, 0);
 }
 
 @theme static {

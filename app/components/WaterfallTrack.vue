@@ -10,6 +10,7 @@ import {
   setWaterfallZoom,
   waterfallAdvanceBeat,
   waterfallFreezeReason,
+  waterfallInJudgmentZone,
   waterfallLaneRange,
   waterfallNoteHeight,
   waterfallNoteLeft,
@@ -21,6 +22,7 @@ import {
   sanitizeStoredWaterfallView,
   WATERFALL_BLACK_KEY_WIDTH_RATIO,
   WATERFALL_LOOKAHEAD_BEATS,
+  WATERFALL_JUDGMENT_WINDOW_BEATS,
   WATERFALL_NOTE_HORIZONTAL_INSET_RATIO,
   WATERFALL_PAN_STEP,
   WATERFALL_PRESS_FLASH_MS,
@@ -90,6 +92,9 @@ const stateAttr = computed(() => {
   if (phase.value === 'listening') return frozen.value ? 'frozen' : 'listening'
   return phase.value
 })
+const inJudgmentZone = computed(() => (
+  listening.value && waterfallInJudgmentZone(visualBeat.value, currentOnset.value)
+))
 
 const rootEl = ref<HTMLElement | null>(null)
 const stageEl = ref<HTMLElement | null>(null)
@@ -139,16 +144,36 @@ function noteStyle(note: WaterfallFallingNote): Record<string, string> {
   }
 }
 
+const activeNotePhase = computed(() => (
+  phase.value === 'listening' || phase.value === 'paused' || phase.value === 'starting'
+))
+
+const currentHitPress = computed(() => {
+  const snapshot = props.snapshot
+  if (snapshot === null || !listening.value || snapshot.current === null) return false
+  if (snapshot.current.hands.length > 1) return false
+  const current = snapshot.current
+  return activePresses.value.some(press =>
+    press.correct === true
+    && press.targetIndex === snapshot.position
+    && current.pitches.some(pitch => pitch === press.midi || Math.abs(pitch - press.midi) === 12)
+  )
+})
+
+function isHitNote(note: WaterfallFallingNote): boolean {
+  const snapshot = props.snapshot
+  if (snapshot === null || !activeNotePhase.value) return false
+  if (note.targetIndex < snapshot.position) return true
+  return note.targetIndex === snapshot.position && currentHitPress.value
+}
+
 const visibleNotes = computed(() => {
   const beat = visualBeat.value
-  const activePhase = phase.value === 'listening'
-    || phase.value === 'paused'
-    || phase.value === 'starting'
-  const position = activePhase ? currentTargetIndex.value : 0
   return fallingNotes.value.filter((note) => {
-    if (activePhase && note.targetIndex < position) return false
     const relative = note.onset - beat
-    return relative >= -0.02 && relative <= WATERFALL_LOOKAHEAD_BEATS + 0.05
+    // Hit notes stay visible (green) until they naturally fall past the bottom edge.
+    const minRelative = isHitNote(note) ? -note.duration - 0.05 : -0.02
+    return relative >= minRelative && relative <= WATERFALL_LOOKAHEAD_BEATS + 0.05
   })
 })
 
@@ -183,6 +208,7 @@ watch(
       next.push({
         midi: state.midi,
         correct: state.correct,
+        targetIndex: state.targetIndex,
         sequence: state.sequence,
         expiresAt: now + WATERFALL_PRESS_FLASH_MS
       })
@@ -203,15 +229,23 @@ function pressStyle(press: PracticePressState): Record<string, string> {
   const lane = laneByMidi.value.get(press.midi)
   if (lane === undefined) return {}
   const whiteWidth = metrics.value.whiteWidth
-  const gradient = press.correct
-    ? 'linear-gradient(to top, var(--nf-waterfall-press-correct) 0%, var(--nf-waterfall-press-correct-fade) 100%)'
-    : 'linear-gradient(to top, var(--nf-waterfall-press-wrong) 0%, var(--nf-waterfall-press-wrong-fade) 100%)'
+  const gradient = press.correct === null
+    ? 'linear-gradient(to top, var(--nf-waterfall-press-neutral) 0%, var(--nf-waterfall-press-neutral-fade) 100%)'
+    : press.correct
+      ? 'linear-gradient(to top, var(--nf-waterfall-press-correct) 0%, var(--nf-waterfall-press-correct-fade) 100%)'
+      : 'linear-gradient(to top, var(--nf-waterfall-press-wrong) 0%, var(--nf-waterfall-press-wrong-fade) 100%)'
   return {
     left: `${lane.left * whiteWidth}px`,
     width: `${Math.max(0, lane.width * whiteWidth)}px`,
     backgroundImage: gradient
   }
 }
+
+function isJudgmentReady(): boolean {
+  return inJudgmentZone.value
+}
+
+defineExpose({ isJudgmentReady })
 
 function prunePressFlashes(now: number): void {
   if (props.snapshot?.pressHeld === true || transientFlashes.value.length === 0) return
@@ -484,6 +518,8 @@ function onWheel(event: WheelEvent): void {
     :data-max-midi="laneRange.maxMidi"
     :data-black-key-ratio="WATERFALL_BLACK_KEY_WIDTH_RATIO"
     :data-note-inset-ratio="WATERFALL_NOTE_HORIZONTAL_INSET_RATIO"
+    :data-judgment-ready="inJudgmentZone ? 'true' : 'false'"
+    :data-judgment-window-beats="WATERFALL_JUDGMENT_WINDOW_BEATS"
     :data-hit-edge="'bottom'"
     :data-zoom="view.zoom.toFixed(2)"
     :data-press-sequence="snapshot?.pressSequence ?? 0"
@@ -549,7 +585,10 @@ function onWheel(event: WheelEvent): void {
         <div
           v-for="note in visibleNotes"
           :key="note.id"
-          class="pointer-events-none absolute z-[2] rounded-[4px] bg-amber-500 shadow-sm ring-1 ring-black/10 dark:bg-amber-400 dark:ring-white/10"
+          class="pointer-events-none absolute z-[2] rounded-[4px] shadow-sm ring-1 ring-black/10 dark:ring-white/10"
+          :class="isHitNote(note)
+            ? 'bg-emerald-500 dark:bg-emerald-400'
+            : 'bg-amber-500 dark:bg-amber-400'"
           :style="noteStyle(note)"
           data-test="waterfall-note"
           :data-midi="note.midi"
@@ -558,6 +597,7 @@ function onWheel(event: WheelEvent): void {
           :data-duration="note.duration.toFixed(4)"
           :data-target-index="note.targetIndex"
           :data-current="note.targetIndex === currentTargetIndex ? 'true' : 'false'"
+          :data-hit="isHitNote(note) ? 'true' : 'false'"
         />
 
         <div
@@ -567,7 +607,7 @@ function onWheel(event: WheelEvent): void {
           :style="{ ...pressStyle(press), height: '48px' }"
           data-test="waterfall-press"
           :data-midi="press.midi"
-          :data-correct="press.correct ? 'true' : 'false'"
+          :data-correct="press.correct === null ? 'pending' : press.correct ? 'true' : 'false'"
           :data-sequence="press.sequence"
           :data-black="laneByMidi.get(press.midi)?.black ? 'true' : 'false'"
         />
