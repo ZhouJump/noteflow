@@ -46,17 +46,35 @@ const fixturePath = path.join(workDir, 'waterfall.musicxml')
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 
 function writeFixture() {
-  const note = (step, octave, staff, alter = 0) => `      <note>
-        <pitch><step>${step}</step>${alter === 0 ? '' : `<alter>${alter}</alter>`}<octave>${octave}</octave></pitch>
-        <duration>1</duration>
+  const durationByType = { quarter: 2, half: 4, eighth: 1 }
+  const note = (step, octave, staff, options = {}) => {
+    const alter = options.alter ?? 0
+    const type = options.type ?? 'quarter'
+    const dots = options.dots ?? 0
+    return `      <note>
+        ${options.chord ? '<chord/>\n        ' : ''}<pitch><step>${step}</step>${alter === 0 ? '' : `<alter>${alter}</alter>`}<octave>${octave}</octave></pitch>
+        <duration>${durationByType[type]}</duration>
         <voice>${staff}</voice>
-        <type>quarter</type>
+        <type>${type}</type>${dots > 0 ? `\n        ${'<dot/>'.repeat(dots)}` : ''}
         <staff>${staff}</staff>
       </note>`
-  const right = [['C', 5, 0], ['C', 5, 1], ['D', 5, 0], ['E', 5, 0]]
-    .map(([step, octave, alter]) => note(step, octave, 1, alter)).join('\n')
+  }
+  const right = [
+    note('C', 5, 1, { type: 'quarter' }),
+    note('C', 5, 1, { alter: 1, type: 'half' }),
+    note('D', 5, 1, { type: 'eighth' }),
+    note('E', 5, 1, { type: 'eighth' })
+  ].join('\n')
   const left = [['C', 3], ['E', 3], ['G', 3], ['C', 3]]
     .map(([step, octave]) => note(step, octave, 2)).join('\n')
+  // Measure 2: repeated C5 and a C5+E5 chord for repeated-note / chord handling.
+  const right2 = [
+    note('C', 5, 1, { type: 'quarter' }),
+    note('C', 5, 1, { type: 'quarter' }),
+    note('C', 5, 1, { type: 'half' }),
+    note('E', 5, 1, { type: 'half', chord: true })
+  ].join('\n')
+  const left2 = note('C', 3, 2, { type: 'whole' })
   const xml = `<?xml version="1.0" encoding="UTF-8"?>
 <score-partwise version="4.0">
   <work><work-title>瀑布流测试</work-title></work>
@@ -66,7 +84,7 @@ function writeFixture() {
   <part id="P1">
     <measure number="1">
       <attributes>
-        <divisions>1</divisions>
+        <divisions>2</divisions>
         <key><fifths>0</fifths></key>
         <time><beats>4</beats><beat-type>4</beat-type></time>
         <staves>2</staves>
@@ -74,8 +92,13 @@ function writeFixture() {
         <clef number="2"><sign>F</sign><line>4</line></clef>
       </attributes>
 ${right}
-      <backup><duration>4</duration></backup>
+      <backup><duration>8</duration></backup>
 ${left}
+    </measure>
+    <measure number="2">
+${right2}
+      <backup><duration>8</duration></backup>
+${left2}
     </measure>
   </part>
 </score-partwise>
@@ -117,7 +140,7 @@ process.on('exit', () => {
   removeDir(workDir)
 })
 
-async function waitFor(fn, timeout, label) {
+async function waitFor(fn, timeout, label, interval = 200) {
   const deadline = Date.now() + timeout
   let lastError = null
   while (Date.now() < deadline) {
@@ -127,7 +150,7 @@ async function waitFor(fn, timeout, label) {
     } catch (error) {
       lastError = error
     }
-    await sleep(200)
+    await sleep(interval)
   }
   throw new Error(`timeout: ${label}${lastError ? `（${lastError.message}）` : ''}`)
 }
@@ -251,6 +274,7 @@ const waterfallState = () => evaluate(`(() => {
     midi: Number(el.getAttribute('data-midi')),
     current: el.getAttribute('data-current') === 'true',
     targetIndex: Number(el.getAttribute('data-target-index')),
+    duration: Number(el.getAttribute('data-duration')),
     rect: rectOf(el),
     background: getComputedStyle(el).backgroundColor,
     className: typeof el.className === 'string' ? el.className : ''
@@ -262,7 +286,19 @@ const waterfallState = () => evaluate(`(() => {
     leftUnits: Number(el.getAttribute('data-left')),
     widthUnits: Number(el.getAttribute('data-width')),
     whiteIndex: Number(el.getAttribute('data-white-index')),
+    background: getComputedStyle(el).backgroundColor,
     rect: rectOf(el)
+  }))
+  const lines = [...root.querySelectorAll('[data-test="waterfall-lane-line"]')].map(el => ({
+    boundary: Number(el.getAttribute('data-boundary')),
+    background: getComputedStyle(el).backgroundColor,
+    rect: rectOf(el)
+  }))
+  const presses = [...root.querySelectorAll('[data-test="waterfall-press"]')].map(el => ({
+    midi: Number(el.getAttribute('data-midi')),
+    black: el.getAttribute('data-black') === 'true',
+    rect: rectOf(el),
+    background: getComputedStyle(el).backgroundColor
   }))
   const cLabels = [...root.querySelectorAll('[data-test="waterfall-c-label"]')].map((el) => {
     const lane = el.closest('[data-test="waterfall-lane"]')
@@ -298,15 +334,20 @@ const waterfallState = () => evaluate(`(() => {
     minMidi: Number(root.getAttribute('data-min-midi')),
     maxMidi: Number(root.getAttribute('data-max-midi')),
     blackKeyRatio: Number(root.getAttribute('data-black-key-ratio')),
+    noteInsetRatio: Number(root.getAttribute('data-note-inset-ratio')),
     hitEdge: root.getAttribute('data-hit-edge'),
     zoom: Number(root.getAttribute('data-zoom')),
     pan: Number(root.getAttribute('data-pan')),
     maxPan: Number(root.getAttribute('data-max-pan')),
     visualBeat: Number(root.getAttribute('data-visual-beat')),
+    pressSequence: Number(root.getAttribute('data-press-sequence') ?? 0),
+    pressedMidis: root.getAttribute('data-pressed-midis') ?? '',
     rect: rectOf(root),
     stageRect: stage ? rectOf(stage) : null,
     laneElements: lanes,
+    lines,
     notes,
+    presses,
     innerText: (root.innerText ?? '').trim(),
     textWithoutLabels,
     cLabels,
@@ -316,6 +357,7 @@ const waterfallState = () => evaluate(`(() => {
       .filter(hook => root.querySelector('[data-test="' + hook + '"]') !== null),
     hasHitline: Boolean(root.querySelector('[data-test="waterfall-hitline"]')),
     computedPosition: getComputedStyle(root).position,
+    htmlClass: document.documentElement.className,
     nodeName: root.nodeName,
     childElementCount: [...root.querySelectorAll('*')].length
   }
@@ -363,8 +405,11 @@ await send('Page.addScriptToEvaluateOnNewDocument', {
       configurable: true,
       value: async () => access
     })
-    window.__sendMidi = midi => {
-      input.onmidimessage?.({ data: [0x90, midi, 100] })
+    window.__sendMidi = (midi, velocity = 100) => {
+      input.onmidimessage?.({ data: [0x90, midi, velocity] })
+    }
+    window.__sendMidiOff = midi => {
+      input.onmidimessage?.({ data: [0x80, midi, 0] })
     }
   })()`
 })
@@ -379,6 +424,18 @@ const check = (label, ok, detail = '') => {
 
 function closeTo(actual, expected, tolerance) {
   return Number.isFinite(actual) && Math.abs(actual - expected) <= tolerance
+}
+
+function colorAlpha(value) {
+  const text = String(value ?? '').trim().toLowerCase()
+  const rgba = /^rgba?\(\s*[\d.]+\s*,\s*[\d.]+\s*,\s*[\d.]+(?:\s*,\s*([\d.]+))?\s*\)/.exec(text)
+  if (rgba) return rgba[1] === undefined ? 1 : Number(rgba[1])
+  const slash = /\/\s*([\d.]+)(%?)\s*\)/.exec(text)
+  if (slash) {
+    const valueNumber = Number(slash[1])
+    return slash[2] === '%' ? valueNumber / 100 : valueNumber
+  }
+  return null
 }
 
 let report
@@ -397,17 +454,18 @@ try {
     'import dialog'
   )
   await click('[data-test="import-musicxml-confirm"]')
-  await waitFor(
+  const scorePath = await waitFor(
     () => evaluate('location.pathname').then(value => (value.startsWith('/scores/') ? value : '')),
     120_000,
     'score page'
   )
+  const scoreId = scorePath.split('/').pop()
   const renderedNotes = await waitFor(
     () => evaluate('document.querySelectorAll(\'[data-test="score-surface"] [id^="nf-"]\').length'),
     180_000,
     'verovio render'
   )
-  check('导入双谱表曲谱渲染出八个音', renderedNotes === 8, `${renderedNotes} 个音符`)
+  check('导入双谱表曲谱渲染出十三个音', renderedNotes === 13, `${renderedNotes} 个音符`)
 
   await clickMenuItem('瀑布流模式')
   await waitFor(() => evaluate('Boolean(document.querySelector(\'[data-test="waterfall"]\'))'), 8_000, 'waterfall visible')
@@ -416,11 +474,15 @@ try {
   const initialNoteBackground = initial?.notes[0]?.background ?? ''
   const whiteLanes = (initial?.laneElements ?? []).filter(lane => !lane.black).sort((a, b) => a.rect.left - b.rect.left)
   const blackLaneElements = (initial?.laneElements ?? []).filter(lane => lane.black)
+  const laneLines = (initial?.lines ?? []).slice().sort((a, b) => a.boundary - b.boundary)
   const whiteWidth = whiteLanes[0]?.rect.width ?? 0
   const whiteGap = whiteLanes.length >= 2 ? whiteLanes[1].rect.left - whiteLanes[0].rect.left : 0
   const whiteWidthsEqual = whiteLanes.every(lane => closeTo(lane.rect.width, whiteWidth, 0.75))
   const whitePositionsContiguous = whiteLanes.every((lane, index) => closeTo(lane.rect.left, whiteLanes[0].rect.left + index * whiteGap, 0.75))
   const currentNote = initial?.notes.find(note => note.current) ?? null
+  const initialCSharpNote = initial?.notes.find(note => note.midi === 73) ?? null
+  const noteInsetRatio = initial?.noteInsetRatio ?? 0
+  const pxPerBeat = initial?.stageRect ? (initial.stageRect.height - 8) / 2 : 0
   const cLabel = initial?.cLabels[0] ?? null
   check(
     '瀑布流全屏只有 C 音轨底部半透明小标记文字，没有其他文字、控件或判定线',
@@ -456,10 +518,10 @@ try {
     '瀑布流使用白键等宽轨道，黑键不画轨道/底色，黑键音符稍后按真实键盘位置下落',
     initial !== null
     && initial.state === 'idle'
-    && initial.total === 4
-    && initial.trebleCount === 4
-    && initial.bassCount === 4
-    && initial.allCount === 8
+    && initial.total === 7
+    && initial.trebleCount === 8
+    && initial.bassCount === 5
+    && initial.allCount === 13
     && initial.minMidi === 72
     && initial.maxMidi === 76
     && initial.whiteCount === 3
@@ -481,11 +543,70 @@ try {
     && initial.notes.every(note => note.background === initialNoteBackground)
     && initialNoteBackground !== ''
     && !initial.laneElements.some(lane => [48, 52, 55].includes(lane.midi))
+    && initial.noteInsetRatio === 0.06
+    && laneLines.length === initial.whiteCount + 1
+    && laneLines.every((line, index) => closeTo(line.rect.centerX, whiteLanes[0].rect.left + index * whiteGap, 1))
     && currentNote !== null
     && currentNote.midi === 72
-    && closeTo(currentNote.rect.left, whiteLanes[0].rect.left, 1)
-    && closeTo(currentNote.rect.width, whiteWidth, 1),
-    `whites=${whiteLanes.map(lane => `${lane.midi}@${Math.round(lane.rect.left)}+${lane.rect.width.toFixed(1)}`).join(' ')} blackLanes=${blackLaneElements.length} whiteWidth=${whiteWidth.toFixed(1)} note=${currentNote?.rect.left}/${currentNote?.rect.width} bg=${initialNoteBackground}`
+    && closeTo(currentNote.rect.left, whiteLanes[0].rect.left + whiteWidth * noteInsetRatio, 1)
+    && closeTo(currentNote.rect.width, whiteWidth * (1 - 2 * noteInsetRatio), 1),
+    `whites=${whiteLanes.map(lane => `${lane.midi}@${Math.round(lane.rect.left)}+${lane.rect.width.toFixed(1)}`).join(' ')} blackLanes=${blackLaneElements.length} whiteWidth=${whiteWidth.toFixed(1)} lines=${laneLines.map(line => `${line.boundary}@${Math.round(line.rect.centerX)}`).join(',')} note=${currentNote?.rect.left}/${currentNote?.rect.width} bg=${initialNoteBackground}`
+  )
+
+  const line0 = laneLines.find(line => line.boundary === 0) ?? null
+  const line1 = laneLines.find(line => line.boundary === 1) ?? null
+  const currentNoteGapLeft = line0 && currentNote ? currentNote.rect.left - line0.rect.centerX : Number.NaN
+  const currentNoteGapRight = line1 && currentNote ? line1.rect.centerX - currentNote.rect.right : Number.NaN
+  check(
+    '白键音符左右对称卡在两条轨道线之间，黑键居中压在边界线上且更窄，音符高度按真实时值',
+    currentNote !== null
+    && initialCSharpNote !== null
+    && line0 !== null
+    && line1 !== null
+    && closeTo(currentNoteGapLeft, currentNoteGapRight, 0.75)
+    && closeTo(currentNoteGapLeft, whiteWidth * noteInsetRatio, 1)
+    && closeTo(currentNote.rect.centerX, whiteLanes[0].rect.centerX, 0.75)
+    && closeTo(currentNote.rect.width, whiteWidth * (1 - 2 * noteInsetRatio), 1)
+    && closeTo(initialCSharpNote.rect.centerX, line1.rect.centerX, 1)
+    && closeTo(initialCSharpNote.rect.width, whiteWidth * 0.62 * (1 - 2 * noteInsetRatio), 1)
+    && initialCSharpNote.rect.width < currentNote.rect.width * 0.8
+    && currentNote.duration === 1
+    && initialCSharpNote.duration === 2
+    && closeTo(currentNote.rect.height, 1 * pxPerBeat, 1.5)
+    && closeTo(initialCSharpNote.rect.height, 2 * pxPerBeat, 1.5)
+    && closeTo(initialCSharpNote.rect.height / currentNote.rect.height, 2, 0.03),
+    `whiteGaps=${currentNoteGapLeft.toFixed(2)}/${currentNoteGapRight.toFixed(2)} white=${currentNote?.rect.width.toFixed(1)} blackCenter=${initialCSharpNote?.rect.centerX.toFixed(1)} line1=${line1?.rect.centerX} blackWidth=${initialCSharpNote?.rect.width.toFixed(1)} heights=${currentNote?.rect.height.toFixed(1)}/${initialCSharpNote?.rect.height.toFixed(1)} pxPerBeat=${pxPerBeat.toFixed(1)} durations=${currentNote?.duration}/${initialCSharpNote?.duration}`
+  )
+
+  await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'dark' }] })
+  await sleep(450)
+  const darkTheme = await waterfallState()
+  await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'light' }] })
+  await sleep(350)
+  const lightRestored = await waterfallState()
+  const lightLaneFill = initial?.laneElements[0]?.background ?? ''
+  const darkLaneFill = darkTheme?.laneElements[0]?.background ?? ''
+  const lightLineStroke = laneLines[0]?.background ?? ''
+  const darkLineStroke = darkTheme?.lines[0]?.background ?? ''
+  check(
+    '瀑布流轨道与边界线使用半透明主题色并随浅色/深色主题切换',
+    initial !== null
+    && darkTheme !== null
+    && lightRestored !== null
+    && lightLaneFill !== ''
+    && darkLaneFill !== ''
+    && lightLineStroke !== ''
+    && darkLineStroke !== ''
+    && lightLaneFill !== darkLaneFill
+    && lightLineStroke !== darkLineStroke
+    && lightRestored.laneElements[0]?.background === lightLaneFill
+    && lightRestored.lines[0]?.background === lightLineStroke
+    && darkTheme.htmlClass.includes('dark')
+    && (colorAlpha(lightLaneFill) ?? 1) > 0 && (colorAlpha(lightLaneFill) ?? 1) < 1
+    && (colorAlpha(darkLaneFill) ?? 1) > 0 && (colorAlpha(darkLaneFill) ?? 1) < 1
+    && (colorAlpha(lightLineStroke) ?? 1) > 0 && (colorAlpha(lightLineStroke) ?? 1) < 1
+    && (colorAlpha(darkLineStroke) ?? 1) > 0 && (colorAlpha(darkLineStroke) ?? 1) < 1,
+    `light fill=${lightLaneFill} line=${lightLineStroke}; dark fill=${darkLaneFill} line=${darkLineStroke}; restored=${lightRestored?.laneElements[0]?.background}/${lightRestored?.lines[0]?.background} darkClass=${darkTheme?.htmlClass}`
   )
   await screenshot('waterfall-fullscreen-idle.png')
 
@@ -596,21 +717,39 @@ try {
   await screenshot('waterfall-frozen-bottom.png')
 
   await evaluate('window.__sendMidi(74)')
+  const wrongPress = await waitFor(async () => {
+    const state = await waterfallState()
+    const press = state?.presses.find(entry => entry.midi === 74) ?? null
+    return press && state ? { press, viewport: state.rect, stage: state.stageRect } : null
+  }, 1_500, 'wrong press lane feedback', 20)
   const wrongFreeze = await waitFor(async () => {
     const state = await waterfallState()
     return state?.freezeReason === 'wrong' ? state : null
   }, 5_000, 'waterfall wrong-key freeze')
+  const wrongPressClear = await waitFor(
+    () => evaluate('!document.querySelector(\'[data-test="waterfall-press"]\')'),
+    1_500,
+    'wrong press feedback clears',
+    25
+  )
   const wrongBeat = wrongFreeze?.visualBeat ?? Number.NaN
   await sleep(450)
   const stillWrong = await waterfallState()
   const wrongNote = stillWrong?.notes.find(note => note.current) ?? null
   check(
-    '按错音立即在底边冻结并等待当前目标，不推进进度',
-    wrongFreeze !== null
+    '按错音立即在对应轨道底部高亮并冻结等待当前目标，不推进进度且高亮自动清除',
+    wrongPress !== null
+    && wrongPress.press.black === false
+    && closeTo(wrongPress.press.rect.left, whiteLanes[1].rect.left + whiteWidth * noteInsetRatio, 1.5)
+    && closeTo(wrongPress.press.rect.width, whiteWidth * (1 - 2 * noteInsetRatio), 1.5)
+    && closeTo(wrongPress.press.rect.bottom, wrongPress.stage?.bottom ?? Number.NaN, 1.5)
+    && wrongPressClear === true
+    && wrongFreeze !== null
     && wrongFreeze.frozen === 'true'
     && wrongFreeze.state === 'frozen'
     && wrongFreeze.position === 0
     && wrongFreeze.currentMidi === '72'
+    && wrongFreeze.pressedMidis === '74'
     && stillWrong !== null
     && stillWrong.position === 0
     && closeTo(stillWrong.visualBeat, wrongBeat, 0.002)
@@ -618,15 +757,26 @@ try {
     && wrongNote.midi === 72
     && closeTo(wrongNote.rect.bottom, stillWrong.stageRect?.bottom ?? Number.NaN, 2)
     && wrongNote.background === initialNoteBackground,
-    `beat=${wrongBeat}→${stillWrong?.visualBeat} pos=${stillWrong?.position} bottom=${wrongNote?.rect.bottom} bg=${wrongNote?.background} initialBg=${initialNoteBackground}`
+    `press=${wrongPress?.press.rect.left.toFixed(1)}/${wrongPress?.press.rect.width.toFixed(1)} bottom=${wrongPress?.press.rect.bottom}/${wrongPress?.stage?.bottom} clear=${wrongPressClear} beat=${wrongBeat}→${stillWrong?.visualBeat} pos=${stillWrong?.position} pressed=${wrongFreeze?.pressedMidis} bottom=${wrongNote?.rect.bottom} bg=${wrongNote?.background}`
   )
   await screenshot('waterfall-frozen-wrong.png')
 
   await evaluate('window.__sendMidi(72)')
+  const correctPress = await waitFor(async () => {
+    const state = await waterfallState()
+    const press = state?.presses.find(entry => entry.midi === 72) ?? null
+    return press && state ? { press, stage: state.stageRect } : null
+  }, 1_500, 'correct press lane feedback', 20)
   const advanced = await waitFor(async () => {
     const state = await waterfallState()
     return state?.position === 1 && state.currentMidi === '73' && state.freezeReason !== 'wrong' ? state : null
   }, 8_000, 'waterfall resume after correct key')
+  const correctFlashClear = await waitFor(
+    () => evaluate('!document.querySelector(\'[data-test="waterfall-press"]\')'),
+    1_500,
+    'correct press feedback clears',
+    25
+  )
   const advancedNote = advanced?.notes.find(note => note.current) ?? null
   const whiteWidthAdvanced = advanced?.stageRect && advanced.whiteCount > 0
     ? (Math.min(390, advanced.rect.width) / advanced.whiteCount) * advanced.zoom
@@ -634,9 +784,14 @@ try {
   const boundary73 = whiteLanes[0].rect.left + whiteGap
   const advancedBlackLanes = (advanced?.laneElements ?? []).filter(lane => lane.black)
   check(
-    '按对当前目标后冻结解除并推进到下一个高音谱号音（黑键音符无独立轨道但按真实键盘居中变窄下落）',
-    advanced !== null
-    && advanced.total === 4
+    '按对当前目标时对应白键轨道底部高亮、冻结解除并推进到下一个高音谱号音（黑键音符居中变窄下落）',
+    correctPress !== null
+    && closeTo(correctPress.press.rect.left, whiteLanes[0].rect.left + whiteWidth * noteInsetRatio, 1.5)
+    && closeTo(correctPress.press.rect.width, whiteWidth * (1 - 2 * noteInsetRatio), 1.5)
+    && closeTo(correctPress.press.rect.bottom, correctPress.stage?.bottom ?? Number.NaN, 1.5)
+    && correctFlashClear === true
+    && advanced !== null
+    && advanced.total === 7
     && advanced.position === 1
     && advanced.currentMidi === '73'
     && advanced.frozen === 'false'
@@ -644,12 +799,14 @@ try {
     && advanced.laneElements.length === 3
     && advancedNote !== null
     && advancedNote.midi === 73
-    && closeTo(advancedNote.rect.width, whiteWidthAdvanced * 0.62, 1.5)
+    && closeTo(advancedNote.rect.width, whiteWidthAdvanced * 0.62 * (1 - 2 * noteInsetRatio), 1.5)
     && advancedNote.rect.width < whiteWidthAdvanced * 0.8
     && closeTo(advancedNote.rect.centerX, boundary73, 1)
     && closeTo(advancedNote.rect.left, boundary73 - advancedNote.rect.width / 2, 1)
+    && advancedNote.duration === 2
+    && closeTo(advancedNote.rect.height, 2 * pxPerBeat, 1.5)
     && advancedNote.background === initialNoteBackground,
-    `pos=${advanced?.position} current=${advanced?.currentMidi} note=${advancedNote?.rect.left.toFixed(1)}/${advancedNote?.rect.width.toFixed(1)} center=${advancedNote?.rect.centerX.toFixed(1)} boundary=${boundary73} blackLanes=${advancedBlackLanes.length} white=${whiteWidthAdvanced.toFixed(1)} bg=${advancedNote?.background}`
+    `flash=${correctPress?.press.rect.left.toFixed(1)}/${correctPress?.press.rect.width.toFixed(1)}/${correctPress?.press.rect.bottom} clear=${correctFlashClear} pos=${advanced?.position} current=${advanced?.currentMidi} note=${advancedNote?.rect.left.toFixed(1)}/${advancedNote?.rect.width.toFixed(1)} center=${advancedNote?.rect.centerX.toFixed(1)} boundary=${boundary73} blackLanes=${advancedBlackLanes.length} white=${whiteWidthAdvanced.toFixed(1)} height=${advancedNote?.rect.height.toFixed(1)}/expected=${(2 * pxPerBeat).toFixed(1)}`
   )
 
   await click('[data-test="transport-toggle"]')
@@ -681,13 +838,119 @@ try {
     && stopped.state === 'idle'
     && stopped.position === 0
     && stopped.currentMidi === '72'
-    && stopped.total === 4
+    && stopped.total === 7
     && stopped.textWithoutLabels === ''
     && stopped.cLabels.length === 1
     && stopped.cLabels[0].text === 'C5',
     `paused=${paused?.phase}/${paused?.visualBeat} still=${pausedStill?.visualBeat} stopped=${stopped?.state}/${stopped?.position}/${stopped?.currentMidi}`
   )
 
+  // ---- Real MIDI path: velocity-0/note-off, repeated notes, chord, low key, press flash ----
+  await click('[data-test="transport-toggle"]')
+  await waitFor(async () => {
+    const state = await waterfallState()
+    return state?.phase === 'listening' && state.position === 0 ? state : null
+  }, 10_000, 'waterfall restart for midi sequence')
+  const seqStart = await waterfallState()
+  await evaluate('window.__sendMidi(72, 0)')
+  await sleep(150)
+  const afterVelocityZero = await waterfallState()
+  await evaluate('window.__sendMidiOff(72)')
+  await sleep(150)
+  const afterNoteOff = await waterfallState()
+  const ignoredControls = seqStart !== null && afterVelocityZero !== null && afterNoteOff !== null
+    && afterVelocityZero.position === 0
+    && afterNoteOff.position === 0
+    && afterVelocityZero.pressSequence === seqStart.pressSequence
+    && afterNoteOff.pressSequence === seqStart.pressSequence
+
+  const midiStep = async (midi, expectedPosition, expectedCurrent) => {
+    await evaluate(`window.__sendMidi(${midi})`)
+    return waitFor(async () => {
+      const state = await waterfallState()
+      return state?.position === expectedPosition && state.currentMidi === expectedCurrent ? state : null
+    }, 5_000, `midi step ${midi}->${expectedPosition}`)
+  }
+
+  await midiStep(72, 1, '73')
+  await evaluate('window.__sendMidi(73)')
+  const blackPress = await waitFor(async () => {
+    const state = await waterfallState()
+    const press = state?.presses.find(entry => entry.midi === 73) ?? null
+    return press && state ? { press, stage: state.stageRect } : null
+  }, 1_500, 'black-key press feedback', 20)
+  await waitFor(async () => {
+    const state = await waterfallState()
+    return state?.position === 2 && state.currentMidi === '74' ? state : null
+  }, 5_000, 'midi black key advance')
+  const blackPressClear = await waitFor(
+    () => evaluate('!document.querySelector(\'[data-test="waterfall-press"]\')'),
+    1_500,
+    'black press feedback clears',
+    25
+  )
+  await midiStep(74, 3, '76')
+  await midiStep(76, 4, '72')
+  const beforeRepeat = await waterfallState()
+  await evaluate('window.__sendMidi(72)')
+  const repeatPress = await waitFor(async () => {
+    const state = await waterfallState()
+    const press = state?.presses.find(entry => entry.midi === 72) ?? null
+    return press && state ? { press, stage: state.stageRect } : null
+  }, 1_500, 'repeated-note press feedback', 20)
+  const afterRepeat = await waitFor(async () => {
+    const state = await waterfallState()
+    return state?.position === 5 && state.currentMidi === '72' ? state : null
+  }, 5_000, 'repeated same pitch advances')
+  await midiStep(72, 6, '72,76')
+  const repeatClear = await waitFor(
+    () => evaluate('!document.querySelector(\'[data-test="waterfall-press"]\')'),
+    1_500,
+    'repeat feedback clears',
+    25
+  )
+  await evaluate('window.__sendMidi(48)')
+  const lowWrong = await waitFor(async () => {
+    const state = await waterfallState()
+    return state?.freezeReason === 'wrong' ? state : null
+  }, 5_000, 'low midi key wrong freeze')
+  const lowWrongPressCount = await evaluate('document.querySelectorAll(\'[data-test="waterfall-press"]\').length')
+  await evaluate('window.__sendMidi(72)')
+  const completed = await waitFor(async () => {
+    const state = await waterfallState()
+    return state?.phase === 'idle' && state.position === 0 && state.currentMidi === '72' ? state : null
+  }, 8_000, 'waterfall completes after final chord')
+  check(
+    '真实 MIDI 路径支持力度 0/note-off 忽略、同音重复推进、和弦目标、低音错键冻结与按键底部高亮',
+    ignoredControls
+    && blackPress !== null
+    && blackPress.press.black === true
+    && closeTo(blackPress.press.rect.centerX, boundary73, 1)
+    && closeTo(blackPress.press.rect.width, whiteWidth * 0.62 * (1 - 2 * noteInsetRatio), 1.5)
+    && closeTo(blackPress.press.rect.bottom, blackPress.stage?.bottom ?? Number.NaN, 1.5)
+    && blackPressClear === true
+    && repeatPress !== null
+    && beforeRepeat !== null
+    && afterRepeat !== null
+    && afterRepeat.pressSequence > beforeRepeat.pressSequence
+    && repeatClear === true
+    && lowWrong !== null
+    && lowWrong.position === 6
+    && lowWrong.currentMidi === '72,76'
+    && lowWrong.pressedMidis === '48'
+    && lowWrongPressCount === 0
+    && completed !== null
+    && completed.total === 7
+    && completed.textWithoutLabels === '',
+    `ignored=${ignoredControls} blackFlash=${blackPress?.press.rect.centerX.toFixed(1)}/${blackPress?.press.rect.width.toFixed(1)}/${blackPress?.press.rect.bottom} clear=${blackPressClear} repeatSeq=${beforeRepeat?.pressSequence}->${afterRepeat?.pressSequence} repeatClear=${repeatClear} low=${lowWrong?.position}/${lowWrong?.currentMidi}/${lowWrong?.pressedMidis}/${lowWrongPressCount} completed=${completed?.state}/${completed?.position}/${completed?.currentMidi}/${completed?.total}`
+  )
+
+  await dispatchWaterfallKey('+')
+  await dispatchWaterfallKey('+')
+  await dispatchWaterfallKey('ArrowRight')
+  await dispatchWaterfallKey('ArrowRight')
+  await sleep(150)
+  const savedView = await waterfallState()
   await clickMenuItem('退出瀑布流模式')
   await waitFor(() => evaluate('!document.querySelector(\'[data-test="waterfall"]\')'), 5_000, 'waterfall hidden by menu')
   await waitFor(
@@ -696,7 +959,37 @@ try {
     'score restored by menu'
   )
   await clickMenuItem('瀑布流模式')
-  await waitFor(() => evaluate('Boolean(document.querySelector(\'[data-test="waterfall"]\'))'), 5_000, 'waterfall re-enter for escape')
+  await waitFor(() => evaluate('Boolean(document.querySelector(\'[data-test="waterfall"]\'))'), 5_000, 'waterfall re-enter for persistence')
+  await sleep(220)
+  const reenteredView = await waterfallState()
+  const storedRaw = await evaluate(`sessionStorage.getItem('noteflow:waterfall:view:' + ${JSON.stringify(scoreId)})`)
+  const storedView = storedRaw ? JSON.parse(storedRaw) : null
+  await open(scorePath)
+  await waitFor(
+    () => evaluate('Boolean(document.querySelector(\'[data-test="score-surface"] [id^="nf-"]\'))'),
+    60_000,
+    'score render after reload'
+  )
+  await clickMenuItem('瀑布流模式')
+  await waitFor(() => evaluate('Boolean(document.querySelector(\'[data-test="waterfall"]\'))'), 5_000, 'waterfall re-enter after reload')
+  await sleep(220)
+  const reloadedView = await waterfallState()
+  check(
+    '瀑布流缩放平移按曲谱保存在会话存储中，退出重进与刷新页面后保持对齐',
+    savedView !== null
+    && savedView.zoom === 1.5
+    && savedView.pan === 64
+    && reenteredView !== null
+    && reenteredView.zoom === 1.5
+    && reenteredView.pan === 64
+    && storedView !== null
+    && storedView.zoom === 1.5
+    && storedView.panX === 64
+    && reloadedView !== null
+    && reloadedView.zoom === 1.5
+    && reloadedView.pan === 64,
+    `saved=${savedView?.zoom}/${savedView?.pan} reentered=${reenteredView?.zoom}/${reenteredView?.pan} stored=${storedRaw} reloaded=${reloadedView?.zoom}/${reloadedView?.pan}`
+  )
   const escapeResult = await evaluate(`(() => {
     const event = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
     window.dispatchEvent(event)

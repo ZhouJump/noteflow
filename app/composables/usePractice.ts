@@ -12,6 +12,7 @@
 import {
   PracticeTracker,
   buildPracticeTargets,
+  midiForFrequency,
   type PracticeTarget,
   type TrackerOutcome,
   type TrackerUpdate
@@ -45,6 +46,10 @@ export interface PracticeSnapshot {
   engine: PracticeEngine
   /** Wrong MIDI pitches detected since the last correct hit / target advance. */
   wrongPitches: number[]
+  /** Pitches from the most recent key press / detected onset; used for lane-bottom feedback. */
+  pressedPitches: number[]
+  /** Monotonic counter bumped on every key press so feedback restarts even for repeated notes. */
+  pressSequence: number
   /** Latest detected input/onset timestamp, or null before input / after rearm or seek. */
   activityAt: number | null
   error: string | null
@@ -77,6 +82,18 @@ export function usePractice(
   let running = false
   let generation = 0
   let lastKey = ''
+  let pressedPitches: number[] = []
+  let pressSequence = 0
+  let lastMicMidi: number | null = null
+
+  function recordPress(pitches: readonly number[]): void {
+    const next = [...new Set(
+      pitches.filter(pitch => Number.isFinite(pitch)).map(pitch => Math.round(pitch))
+    )].sort((left, right) => left - right)
+    if (next.length === 0) return
+    pressedPitches = next
+    pressSequence += 1
+  }
 
   function release(): void {
     running = false
@@ -110,6 +127,9 @@ export function usePractice(
     error.value = null
     snapshot.value = null
     lastKey = ''
+    pressedPitches = []
+    pressSequence = 0
+    lastMicMidi = null
     options.onComplete?.()
   }
 
@@ -127,7 +147,8 @@ export function usePractice(
       update.outcome,
       update.stale,
       update.wrongPitches.join(','),
-      activityBucket
+      activityBucket,
+      pressSequence
     ].join('|')
     if (key === lastKey) return
     lastKey = key
@@ -143,6 +164,8 @@ export function usePractice(
       stale: update.stale,
       engine: engine.value,
       wrongPitches: update.wrongPitches,
+      pressedPitches: [...pressedPitches],
+      pressSequence,
       activityAt: update.activityAt,
       error: null
     }
@@ -161,7 +184,9 @@ export function usePractice(
       const tick = (): void => {
         if (!running || tracker === null || token !== generation) return
         const at = performance.now()
-        const update = tracker.push(session.frame(at))
+        const frame = session.frame(at)
+        if (frame.keyOnset === true && frame.midi !== undefined) recordPress([frame.midi])
+        const update = tracker.push(frame)
         publish(update)
         if (update.done) return
         // 扣掉处理本身的耗时，稳定地按 FRAME_MS 取帧，不让延迟越积越多。
@@ -212,6 +237,7 @@ export function usePractice(
         if (!running || tracker === null || token !== generation) return
         // 一次推理会带回好几帧，逐帧推进；完成后的帧不再需要。
         for (const event of frames) {
+          if (event.onsets !== undefined && event.onsets.length > 0) recordPress(event.onsets)
           const update = tracker.push({
             frequency: null,
             clarity: 1,
@@ -261,6 +287,13 @@ export function usePractice(
       }
       const rms = Math.sqrt(energy / frame.length)
       const [frequency, clarity] = detector.findPitch(frame, audioContext.sampleRate)
+      if (frequency > 0 && clarity >= 0.6 && rms >= 0.0015) {
+        const detected = Math.round(midiForFrequency(frequency))
+        if (detected !== lastMicMidi) recordPress([detected])
+        lastMicMidi = detected
+      } else if (rms < 0.0008) {
+        lastMicMidi = null
+      }
       const update = tracker.push({
         frequency: frequency > 0 ? frequency : null,
         clarity,
@@ -284,6 +317,9 @@ export function usePractice(
     ) return
     const token = ++generation
     error.value = null
+    pressedPitches = []
+    pressSequence = 0
+    lastMicMidi = null
     const targets = filterTargetsByHand(buildPracticeTargets(notes()), options.handMode?.() ?? 'both')
     if (targets.length === 0) {
       phase.value = 'error'
@@ -299,6 +335,8 @@ export function usePractice(
         stale: false,
         engine: 'idle',
         wrongPitches: [],
+        pressedPitches: [],
+        pressSequence: 0,
         activityAt: null,
         error: error.value
       }
@@ -319,6 +357,8 @@ export function usePractice(
       stale: false,
       engine: 'idle',
       wrongPitches: [],
+      pressedPitches: [],
+      pressSequence: 0,
       activityAt: null,
       error: null
     }
@@ -344,6 +384,8 @@ export function usePractice(
         stale: false,
         engine: 'idle',
         wrongPitches: [],
+        pressedPitches: [],
+        pressSequence: 0,
         activityAt: null,
         error: error.value
       }
@@ -359,6 +401,9 @@ export function usePractice(
     error.value = null
     snapshot.value = null
     lastKey = ''
+    pressedPitches = []
+    pressSequence = 0
+    lastMicMidi = null
   }
 
   /** 暂停取帧但保留麦克风 / MIDI 设备，恢复时不用重新申请权限。 */
@@ -382,6 +427,7 @@ export function usePractice(
         outcome: 'idle',
         stale: false,
         wrongPitches: [],
+        pressedPitches: [],
         activityAt: null
       }
     }
@@ -401,6 +447,7 @@ export function usePractice(
         ...snapshot.value,
         phase: 'listening',
         wrongPitches: [],
+        pressedPitches: [],
         activityAt: null
       }
     }

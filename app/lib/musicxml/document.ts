@@ -67,10 +67,10 @@ export class MusicXmlError extends Error {}
 
 const NOTE_TYPES = ['breve', 'whole', 'half', 'quarter', 'eighth', '16th', '32nd', '64th', '128th']
 
-/** `type` 对应的四分音符时值；未知类型返回 null。 */
+/** `type` 对应的四分音符时值（quarter = 1）；未知类型返回 null。 */
 export function quartersForType(type: string): number | null {
   if (!NOTE_TYPES.includes(type)) return null
-  return 4 / 2 ** NOTE_TYPES.indexOf(type)
+  return 8 / 2 ** NOTE_TYPES.indexOf(type)
 }
 
 /** 去掉 DOCTYPE 与 BOM；带内部实体声明的一律视为不安全。 */

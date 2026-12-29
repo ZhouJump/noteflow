@@ -12,7 +12,8 @@
  * - 八度等价匹配单独计数：单音检测偶尔把基频判成泛音，练习模式仍推进但会提示。
  */
 
-import type { MusicXmlNote, MusicXmlPitch } from '~/lib/musicxml/document'
+import { quartersForType } from '../musicxml/document'
+import type { MusicXmlNote, MusicXmlPitch } from '../musicxml/document'
 
 const A4_MIDI = 69
 const A4_FREQUENCY = 440
@@ -88,6 +89,8 @@ export interface PracticeTarget {
   label: string
   /** 组内第一个音所在的拍点，用于跨声部排序。 */
   onset: number
+  /** 组内最长音符时值（四分音符拍数，含附点）；瀑布流按它绘制下落块长度。 */
+  duration?: number
 }
 
 interface TargetDraft {
@@ -96,6 +99,15 @@ interface TargetDraft {
   pitches: Set<number>
   hands: Map<number, { lead: number, pitches: Set<number> }>
   onset: number
+  duration: number
+}
+
+/** 音符时值（四分音符拍数）：按 type + 附点换算；未知时值退回一拍。 */
+function noteDurationBeats(note: MusicXmlNote): number {
+  const base = note.type === null ? null : quartersForType(note.type)
+  const value = base ?? 1
+  const dots = Math.max(0, Math.min(4, Math.floor(note.dots)))
+  return value * (2 - 1 / 2 ** dots)
 }
 
 /** 左右手箭头颜色：第一只手（通常是右手/高音谱号）蓝色，第二只手红色。 */
@@ -140,6 +152,7 @@ export function buildPracticeTargets(notes: MusicXmlNote[]): PracticeTarget[] {
 
     const hand = handOf(note)
     const key = Math.round(note.onset * 1000)
+    const duration = noteDurationBeats(note)
     const draft = drafts.get(key)
     if (draft === undefined) {
       drafts.set(key, {
@@ -147,12 +160,14 @@ export function buildPracticeTargets(notes: MusicXmlNote[]): PracticeTarget[] {
         indices: [note.index],
         pitches: new Set([midi]),
         hands: new Map([[hand, { lead: note.index, pitches: new Set([midi]) }]]),
-        onset: note.onset
+        onset: note.onset,
+        duration
       })
       continue
     }
     draft.indices.push(note.index)
     draft.pitches.add(midi)
+    draft.duration = Math.max(draft.duration, duration)
     const group = draft.hands.get(hand)
     if (group === undefined) {
       draft.hands.set(hand, { lead: note.index, pitches: new Set([midi]) })
@@ -177,7 +192,8 @@ export function buildPracticeTargets(notes: MusicXmlNote[]): PracticeTarget[] {
             pitches: [...group.pitches].sort((left, right) => left - right)
           })),
         label: pitches.map(midiLabel).join(' · '),
-        onset: draft.onset
+        onset: draft.onset,
+        duration: draft.duration
       }
     })
 }
@@ -201,6 +217,10 @@ export interface PitchFrame {
    * 只看「正在响」会把整串分解和弦一瞬间推完；有起音信息时只能由它触发推进。
    */
   onsets?: number[]
+  /** MIDI 按键帧的原始音高；有值时按离散按键处理（低音也记错音，不按麦克风伴奏规则忽略）。 */
+  midi?: number
+  /** 这次 MIDI 按键排队里的第一帧，用于在按下瞬间触发轨道反馈。 */
+  keyOnset?: boolean
 }
 
 export type TrackerOutcome = 'idle' | 'quiet' | 'unmatched' | 'partial' | 'matched' | 'octave' | 'jumped' | 'done'
@@ -349,9 +369,11 @@ export class PracticeTracker {
     const midi = midiWithHysteresis(frequency, this.runMidi)
     const raw = midiForFrequency(frequency)
     const target = this.targets[this.index]
+    const midiKey = frame.midi !== undefined
     // 二重奏/伴奏里的低音提琴可能比当前目标低很多。这样的帧不能写进高音声部
-    // 的起音轨迹，否则每一下低音都会把稳定帧清零。
-    if (target !== undefined && !this.withinTargetRange(target, raw)) {
+    // 的起音轨迹，否则每一下低音都会把稳定帧清零。MIDI 键盘每个按键都是明确
+    // 输入，低音键也应记为错音并触发冻结，不能按麦克风伴奏规则吞掉。
+    if (!midiKey && target !== undefined && !this.withinTargetRange(target, raw)) {
       return this.report('idle')
     }
     if (midi !== this.runMidi) {
@@ -395,7 +417,7 @@ export class PracticeTracker {
     }
     if (this.handHits.size === 0) this.lastHandAt = frame.at
 
-    const match = this.matchHand(target, midi, raw)
+    const match = this.matchHand(target, midi, raw, !midiKey)
     if (match === null) {
       const jump = this.findJump()
       if (jump !== null) return this.performJump(jump, midi)
@@ -702,7 +724,12 @@ export class PracticeTracker {
    * 只在当前目标里找能接下这个音高的手；已经听过的右手不会重复计数。
    * 未满足的手优先，两只手同一个音时也能各算一次。
    */
-  private matchHand(target: PracticeTarget, midi: number, raw: number): { hand: number, octave: boolean } | null {
+  private matchHand(
+    target: PracticeTarget,
+    midi: number,
+    raw: number,
+    allowOctave = true
+  ): { hand: number, octave: boolean } | null {
     const ordered = [
       ...target.hands.filter(hand => !this.handHits.has(hand.hand)),
       ...target.hands.filter(hand => this.handHits.has(hand.hand))
@@ -712,7 +739,7 @@ export class PracticeTracker {
       for (const pitch of hand.pitches) {
         // 目标是已知音高：按 cents 宽容音准，避免小提琴 ±50c 被量化成邻音。
         if (pitch === midi || Math.abs(pitch - raw) <= 0.55) return { hand: hand.hand, octave: false }
-        if (octave === null && (
+        if (allowOctave && octave === null && (
           Math.abs(pitch - midi) === 12
           || Math.abs(Math.abs(pitch - raw) - 12) <= 0.55
         )) {

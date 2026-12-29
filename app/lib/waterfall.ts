@@ -22,6 +22,10 @@ export const WATERFALL_PAN_STEP = 32
 export const WATERFALL_PAN_FRACTION = 0.35
 /** 黑键相对白键的宽度比例；黑键中心落在相邻两个白键的边界上。 */
 export const WATERFALL_BLACK_KEY_WIDTH_RATIO = 0.62
+/** 下落音符块相对所在琴键宽度左右各收进的比例，保证左右留白对称。 */
+export const WATERFALL_NOTE_HORIZONTAL_INSET_RATIO = 0.06
+/** 按键时轨道底部高亮的持续时间（毫秒）。 */
+export const WATERFALL_PRESS_FLASH_MS = 220
 
 const WHITE_PITCH_CLASSES = new Set([0, 2, 4, 5, 7, 9, 11])
 const BLACK_PITCH_CLASSES = new Set([1, 3, 6, 8, 10])
@@ -193,6 +197,33 @@ export function waterfallLaneForMidi(range: WaterfallLaneRange, midi: number): W
   return range.lanes.find(lane => lane.midi === rounded) ?? null
 }
 
+/** 音符块左边缘（px）：在所在琴键宽度内左右对称收进，白键居中于两条轨道线之间。 */
+export function waterfallNoteLeft(
+  lane: WaterfallLane,
+  whiteWidth: number,
+  insetRatio = WATERFALL_NOTE_HORIZONTAL_INSET_RATIO
+): number {
+  const ratio = Math.min(0.45, Math.max(0, Number.isFinite(insetRatio) ? insetRatio : WATERFALL_NOTE_HORIZONTAL_INSET_RATIO))
+  return (lane.left + lane.width * ratio) * whiteWidth
+}
+
+/** 音符块宽度（px）：白键/黑键都按各自琴键宽度减去左右对称留白；黑键中心仍在白键边界线上。 */
+export function waterfallNoteWidth(
+  lane: WaterfallLane,
+  whiteWidth: number,
+  insetRatio = WATERFALL_NOTE_HORIZONTAL_INSET_RATIO
+): number {
+  const ratio = Math.min(0.45, Math.max(0, Number.isFinite(insetRatio) ? insetRatio : WATERFALL_NOTE_HORIZONTAL_INSET_RATIO))
+  return Math.max(0, lane.width * whiteWidth * (1 - 2 * ratio))
+}
+
+/** 下落块高度（px）：实际时值（拍）× 每拍像素（即下落速度 × 每拍时间），与 BPM/轨道高度一致。 */
+export function waterfallNoteHeight(durationBeats: number, travelHeight: number): number {
+  const beats = Number.isFinite(durationBeats) ? Math.max(0, durationBeats) : 0
+  const travel = Number.isFinite(travelHeight) ? Math.max(0, travelHeight) : 0
+  return beats * travel / WATERFALL_LOOKAHEAD_BEATS
+}
+
 export interface WaterfallFallingNote {
   id: string
   targetIndex: number
@@ -202,13 +233,19 @@ export interface WaterfallFallingNote {
   label: string
 }
 
-/** 把练习目标展开成下落音符；同时发声的和弦音共用起拍与时长。 */
+/** 把练习目标展开成下落音符；同时发声的和弦音共用起拍与时长；时长优先用真实音符时值。 */
 export function buildWaterfallNotes(targets: readonly PracticeTarget[]): WaterfallFallingNote[] {
   const notes: WaterfallFallingNote[] = []
   targets.forEach((target, targetIndex) => {
     const next = targets[targetIndex + 1]
     const gap = next === undefined ? 1 : next.onset - target.onset
-    const duration = Math.min(8, Math.max(0.25, Number.isFinite(gap) && gap > 0 ? gap : 1))
+    const fallback = Number.isFinite(gap) && gap > 0 ? gap : 1
+    const sourceDuration = target.duration !== undefined
+      && Number.isFinite(target.duration)
+      && target.duration > 0
+      ? target.duration
+      : fallback
+    const duration = Math.min(16, Math.max(0.0625, sourceDuration))
     const pitches = [...new Set(target.pitches)].sort((left, right) => left - right)
     for (const pitch of pitches) {
       notes.push({
@@ -227,6 +264,22 @@ export function buildWaterfallNotes(targets: readonly PracticeTarget[]): Waterfa
 export interface WaterfallViewState {
   zoom: number
   panX: number
+}
+
+/** sessionStorage 里每个曲谱单独保存一份对齐视图，退出/重新进入或切换回该曲谱时恢复。 */
+export const WATERFALL_VIEW_STORAGE_PREFIX = 'noteflow:waterfall:view:'
+
+export function waterfallViewStorageKey(scoreKey: string): string {
+  const key = scoreKey.trim()
+  return `${WATERFALL_VIEW_STORAGE_PREFIX}${key === '' ? 'score' : key}`
+}
+
+export function sanitizeStoredWaterfallView(value: unknown): WaterfallViewState | null {
+  if (typeof value !== 'object' || value === null) return null
+  const candidate = value as { zoom?: unknown, panX?: unknown }
+  if (typeof candidate.zoom !== 'number' || !Number.isFinite(candidate.zoom)) return null
+  if (typeof candidate.panX !== 'number' || !Number.isFinite(candidate.panX)) return null
+  return { zoom: clampWaterfallZoom(candidate.zoom), panX: candidate.panX }
 }
 
 export function defaultWaterfallView(): WaterfallViewState {

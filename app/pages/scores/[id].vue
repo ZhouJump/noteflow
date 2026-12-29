@@ -1461,6 +1461,7 @@ const menuItems = computed(() => {
               :all-note-count="waterfallCoverageInfo.total"
               :treble-note-count="waterfallCoverageInfo.treble"
               :bass-note-count="waterfallCoverageInfo.bass"
+              :score-key="scoreId"
             />
           </template>
 

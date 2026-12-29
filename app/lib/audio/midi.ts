@@ -96,8 +96,15 @@ const MAX_QUEUE = 32
 
 /** 每帧给的稳定音高：跟踪器要求连续两帧同音才算一次起音，所以一个按键排两帧。 */
 const FRAMES_PER_NOTE = 2
+/** 每个按键后补一帧静音，让跟踪器重新布防，同音重复和快速连按也能再次触发。 */
+const RELEASE_FRAMES = 1
 /** 稳定帧的音量与清晰度：满分清晰度，音量高于跟踪器的起音门槛。 */
 const NOTE_RMS = 0.05
+
+interface QueuedMidiFrame {
+  midi: number | null
+  keyOnset: boolean
+}
 
 /** 打开 MIDI 输入并监听所有输入设备；没有浏览器支持或没有设备时抛出对应 name 的 Error。 */
 export async function openMidiSession(): Promise<MidiSession> {
@@ -106,10 +113,27 @@ export async function openMidiSession(): Promise<MidiSession> {
 
   const access = await midi.requestMIDIAccess({ sysex: false })
   if (access.inputs.size === 0) {
+    // 少数浏览器在权限刚通过或设备刚热插拔时先给空列表，等一次 statechange。
+    await new Promise<void>((resolve) => {
+      let settled = false
+      const done = (): void => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        access.onstatechange = null
+        resolve()
+      }
+      const timer = setTimeout(done, 500)
+      access.onstatechange = () => {
+        if (access.inputs.size > 0) done()
+      }
+    })
+  }
+  if (access.inputs.size === 0) {
     throw midiError('NotFoundError', '没有找到 MIDI 输入设备。')
   }
 
-  const queue: number[] = []
+  const queue: QueuedMidiFrame[] = []
   const inputs = new Map<string, MidiInputLike>()
   let closed = false
 
@@ -117,10 +141,17 @@ export async function openMidiSession(): Promise<MidiSession> {
     if (closed || event.data === null) return
     const note = parseMidiMessage(event.data)
     if (note === null || note.type !== 'on') return
-    // 一个按键排两帧：两帧稳定音高让跟踪器确认这次起音，之后的静音帧负责重新布防，
-    // 同一个音重复演奏也能再次计一次起音。
-    while (queue.length > MAX_QUEUE - FRAMES_PER_NOTE) queue.shift()
-    for (let frame = 0; frame < FRAMES_PER_NOTE; frame += 1) queue.push(note.midi)
+    // 两帧稳定音高让跟踪器确认起音；随后补一帧静音重新布防，保证同音重复、
+    // 快速连按和密集音序都能各自成为一次新起音。
+    const frames: QueuedMidiFrame[] = []
+    for (let frame = 0; frame < FRAMES_PER_NOTE; frame += 1) {
+      frames.push({ midi: note.midi, keyOnset: frame === 0 })
+    }
+    for (let frame = 0; frame < RELEASE_FRAMES; frame += 1) {
+      frames.push({ midi: null, keyOnset: false })
+    }
+    while (queue.length > MAX_QUEUE - frames.length) queue.shift()
+    queue.push(...frames)
   }
 
   /** 只绑定还没绑过的设备，断线重连不会重复挂钩。 */
@@ -154,9 +185,18 @@ export async function openMidiSession(): Promise<MidiSession> {
       return firstDeviceName()
     },
     frame(at: number): PitchFrame {
-      const midiNote = closed ? undefined : queue.shift()
-      if (midiNote === undefined) return { frequency: null, clarity: 0, rms: 0, at }
-      return { frequency: frequencyForMidi(midiNote), clarity: 1, rms: NOTE_RMS, at }
+      const entry = closed ? undefined : queue.shift()
+      if (entry === undefined || entry.midi === null) {
+        return { frequency: null, clarity: 0, rms: 0, at }
+      }
+      return {
+        frequency: frequencyForMidi(entry.midi),
+        clarity: 1,
+        rms: NOTE_RMS,
+        at,
+        midi: entry.midi,
+        keyOnset: entry.keyOnset
+      }
     },
     reset(): void {
       queue.length = 0

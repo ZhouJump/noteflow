@@ -44,12 +44,19 @@ const {
   waterfallFreezeReason,
   waterfallLaneForMidi,
   waterfallLaneRange,
+  waterfallNoteHeight,
+  waterfallNoteLeft,
+  waterfallNoteWidth,
   waterfallPreviewBeat,
   waterfallStartBeat,
   waterfallViewMetrics,
+  waterfallViewStorageKey,
+  sanitizeStoredWaterfallView,
   WATERFALL_BLACK_KEY_WIDTH_RATIO,
   WATERFALL_LOOKAHEAD_BEATS,
+  WATERFALL_NOTE_HORIZONTAL_INSET_RATIO,
   WATERFALL_PAN_FRACTION,
+  WATERFALL_VIEW_STORAGE_PREFIX,
   WATERFALL_ZOOM_MAX,
   WATERFALL_ZOOM_MIN
 } = await import('../app/lib/waterfall.ts')
@@ -58,6 +65,7 @@ const {
   buildPracticeTargets,
   frequencyForMidi
 } = await import('../app/lib/audio/practice.ts')
+const { parseMidiMessage } = await import('../app/lib/audio/midi.ts')
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const root = path.resolve(here, '..')
@@ -175,6 +183,55 @@ try {
     `targets=${targets.length} white=${range.whiteCount} lanes=${range.lanes.map(lane => `${lane.label}:${lane.left.toFixed(3)}+${lane.width.toFixed(2)}`).join(' ')}`
   )
 
+  const inset = WATERFALL_NOTE_HORIZONTAL_INSET_RATIO
+  const sampleWhiteWidth = 130
+  const sampleWhiteLane = whiteLanes[0]
+  const sampleBlackLane = blackLanes[0]
+  const whiteNoteLeft = waterfallNoteLeft(sampleWhiteLane, sampleWhiteWidth)
+  const whiteNoteWidth = waterfallNoteWidth(sampleWhiteLane, sampleWhiteWidth)
+  const whiteNoteRight = whiteNoteLeft + whiteNoteWidth
+  const blackNoteLeft = waterfallNoteLeft(sampleBlackLane, sampleWhiteWidth)
+  const blackNoteWidth = waterfallNoteWidth(sampleBlackLane, sampleWhiteWidth)
+  const blackNoteRight = blackNoteLeft + blackNoteWidth
+  const blackGeomLeft = sampleBlackLane.left * sampleWhiteWidth
+  const blackGeomRight = (sampleBlackLane.left + sampleBlackLane.width) * sampleWhiteWidth
+  check(
+    'white notes fit symmetrically between lane lines and black notes stay centered on the boundary',
+    near(whiteNoteLeft, sampleWhiteWidth * inset)
+    && near(sampleWhiteWidth - whiteNoteRight, sampleWhiteWidth * inset)
+    && near(whiteNoteLeft + whiteNoteWidth / 2, sampleWhiteWidth / 2)
+    && near(whiteNoteWidth, sampleWhiteWidth * (1 - 2 * inset))
+    && near(blackNoteLeft - blackGeomLeft, blackGeomRight - blackNoteRight)
+    && near(blackNoteLeft - blackGeomLeft, sampleBlackLane.width * sampleWhiteWidth * inset)
+    && near(blackNoteLeft + blackNoteWidth / 2, sampleBlackLane.whiteIndex * sampleWhiteWidth)
+    && blackNoteWidth < whiteNoteWidth,
+    `white=${whiteNoteLeft.toFixed(2)}+${whiteNoteWidth.toFixed(2)} gaps=${(whiteNoteLeft).toFixed(2)}/${(sampleWhiteWidth - whiteNoteRight).toFixed(2)} black=${blackNoteLeft.toFixed(2)}+${blackNoteWidth.toFixed(2)} center=${(blackNoteLeft + blackNoteWidth / 2).toFixed(2)}`
+  )
+
+  check(
+    'falling block height is proportional to real note duration beats',
+    waterfallNoteHeight(0.5, 788) === 197
+    && waterfallNoteHeight(1, 788) === 394
+    && waterfallNoteHeight(2, 788) === 788
+    && waterfallNoteHeight(4, 788) === 2 * waterfallNoteHeight(2, 788)
+    && waterfallNoteHeight(0, 788) === 0
+    && waterfallNoteHeight(Number.NaN, 788) === 0,
+    `0.5=${waterfallNoteHeight(0.5, 788)} 1=${waterfallNoteHeight(1, 788)} 2=${waterfallNoteHeight(2, 788)} 4=${waterfallNoteHeight(4, 788)}`
+  )
+
+  const durationNotes = [
+    { ...makeNote(20, 'C', 5, 1, 'treble', 0), type: 'quarter', dots: 0 },
+    { ...makeNote(21, 'D', 5, 1, 'treble', 1), type: 'half', dots: 0 },
+    { ...makeNote(22, 'E', 5, 1, 'treble', 2), type: 'quarter', dots: 1 },
+    { ...makeNote(23, 'F', 5, 1, 'treble', 2.75), type: 'eighth', dots: 0 }
+  ]
+  const durationTargets = buildPracticeTargets(durationNotes)
+  check(
+    'practice targets carry actual note durations from MusicXML type and dots',
+    durationTargets.map(target => target.duration).join(',') === '1,2,1.5,0.5',
+    durationTargets.map(target => `${target.label}:${target.duration}`).join(' ')
+  )
+
   const edgeRange = waterfallLaneRange([
     { lead: 0, indices: [0], pitches: [73], hands: [{ hand: 0, lead: 0, pitches: [73] }], label: 'C#5', onset: 0 }
   ])
@@ -207,7 +264,8 @@ try {
       pitches: [72, 76],
       hands: [{ hand: 0, lead: 0, pitches: [72, 76] }],
       label: 'C5 · E5',
-      onset: 0
+      onset: 0,
+      duration: 1.5
     },
     {
       lead: 2,
@@ -215,20 +273,21 @@ try {
       pitches: [74],
       hands: [{ hand: 0, lead: 2, pitches: [74] }],
       label: 'D5',
-      onset: 2
+      onset: 2,
+      duration: 0.25
     }
   ]
   const falling = buildWaterfallNotes(chordTargets)
   check(
-    'falling notes preserve chords and derive durations from next onset',
+    'falling notes preserve chords and use actual target durations',
     falling.length === 3
     && falling.map(note => note.id).join(',') === '0:72,0:76,1:74'
     && falling.map(note => note.midi).join(',') === '72,76,74'
     && falling.map(note => note.onset).join(',') === '0,0,2'
     && falling.every(note => note.targetIndex >= 0)
-    && falling[0].duration === 2
-    && falling[1].duration === 2
-    && falling[2].duration === 1
+    && falling[0].duration === 1.5
+    && falling[1].duration === 1.5
+    && falling[2].duration === 0.25
     && falling.map(note => note.label).join(',') === 'C5,E5,D5',
     falling.map(note => `${note.id}@${note.onset}x${note.duration}`).join(' ')
   )
@@ -277,6 +336,20 @@ try {
     `state=${JSON.stringify(viewState)} wide=${JSON.stringify(wideState)} zoomedOut=${JSON.stringify(zoomedOut)} back=${JSON.stringify(pannedBack)}`
   )
 
+  check(
+    'session view persistence key and sanitizer keep valid per-score zoom/pan only',
+    waterfallViewStorageKey('score-123') === `${WATERFALL_VIEW_STORAGE_PREFIX}score-123`
+    && waterfallViewStorageKey('  ') === `${WATERFALL_VIEW_STORAGE_PREFIX}score`
+    && JSON.stringify(sanitizeStoredWaterfallView({ zoom: 2.5, panX: -64 })) === '{"zoom":2.5,"panX":-64}'
+    && sanitizeStoredWaterfallView({ zoom: 99, panX: 12 })?.zoom === WATERFALL_ZOOM_MAX
+    && sanitizeStoredWaterfallView({ zoom: 0.01, panX: 12 })?.zoom === WATERFALL_ZOOM_MIN
+    && sanitizeStoredWaterfallView({ zoom: Number.NaN, panX: 0 }) === null
+    && sanitizeStoredWaterfallView({ zoom: 1, panX: 'x' }) === null
+    && sanitizeStoredWaterfallView(null) === null
+    && sanitizeStoredWaterfallView('bad') === null,
+    `key=${waterfallViewStorageKey('score-123')} parsed=${JSON.stringify(sanitizeStoredWaterfallView({ zoom: 2.5, panX: -64 }))}`
+  )
+
   const zeroWidth = waterfallViewMetrics({ whiteCount: 4, containerWidth: 0, zoom: 1, panX: 0 })
   check(
     'zero-width container stays finite',
@@ -317,6 +390,66 @@ try {
     && waterfallFreezeReason({ listening: true, visualBeat: 0, currentOnset: 0, wrongPitches: [] }) === 'waiting'
     && waterfallFreezeReason({ listening: true, visualBeat: -1, currentOnset: 0, wrongPitches: [74] }) === 'wrong'
     && waterfallFreezeReason({ listening: true, visualBeat: -1, currentOnset: null, wrongPitches: [] }) === null
+  )
+
+  // ---- MIDI message parsing / discrete key behavior ----
+  check(
+    'MIDI parser handles note-on, note-off, velocity-0 note-off and realtime messages',
+    parseMidiMessage([0x90, 60, 100])?.type === 'on'
+    && parseMidiMessage([0x90, 60, 100])?.midi === 60
+    && parseMidiMessage([0x80, 60, 0])?.type === 'off'
+    && parseMidiMessage([0x90, 60, 0])?.type === 'off'
+    && parseMidiMessage([0x91, 72, 64])?.type === 'on'
+    && parseMidiMessage([0xfe]) === null
+    && parseMidiMessage([0xb0, 7, 100]) === null
+  )
+
+  const midiFrame = (midi, at, keyOnset = false) => ({
+    frequency: frequencyForMidi(midi),
+    clarity: 1,
+    rms: 0.05,
+    at,
+    midi,
+    keyOnset
+  })
+  const releaseFrame = at => ({ frequency: null, clarity: 0, rms: 0, at })
+  const repeatedTargets = [
+    { lead: 0, indices: [0], pitches: [72], hands: [{ hand: 0, lead: 0, pitches: [72] }], label: 'C5', onset: 0 },
+    { lead: 1, indices: [1], pitches: [72], hands: [{ hand: 0, lead: 1, pitches: [72] }], label: 'C5', onset: 1 }
+  ]
+  const repeated = new PracticeTracker(repeatedTargets)
+  repeated.push(midiFrame(72, 100, true))
+  const firstRepeat = repeated.push(midiFrame(72, 130))
+  repeated.push(releaseFrame(160))
+  repeated.push(midiFrame(72, 190, true))
+  const secondRepeat = repeated.push(midiFrame(72, 220))
+  check(
+    'MIDI repeated same pitch advances twice when release frame re-arms the tracker',
+    firstRepeat.position === 1
+    && firstRepeat.outcome === 'matched'
+    && secondRepeat.position === 2
+    && secondRepeat.done === true,
+    `first=${firstRepeat.position}/${firstRepeat.outcome} second=${secondRepeat.position}/${secondRepeat.outcome} done=${secondRepeat.done}`
+  )
+
+  const lowTarget = [
+    { lead: 0, indices: [0], pitches: [72], hands: [{ hand: 0, lead: 0, pitches: [72] }], label: 'C5', onset: 0 }
+  ]
+  const lowTracker = new PracticeTracker(lowTarget)
+  lowTracker.push(midiFrame(48, 100, true))
+  const lowWrong = lowTracker.push(midiFrame(48, 130))
+  const octaveTracker = new PracticeTracker(lowTarget)
+  octaveTracker.push(midiFrame(60, 100, true))
+  const octaveWrong = octaveTracker.push(midiFrame(60, 130))
+  check(
+    'MIDI low and wrong-octave keys are recorded as wrong instead of being ignored or octave-matched',
+    lowWrong.outcome === 'unmatched'
+    && lowWrong.position === 0
+    && lowWrong.wrongPitches.join(',') === '48'
+    && octaveWrong.outcome === 'unmatched'
+    && octaveWrong.position === 0
+    && octaveWrong.wrongPitches.join(',') === '60',
+    `low=${lowWrong.position}/${lowWrong.outcome}/${lowWrong.wrongPitches.join(',')} octave=${octaveWrong.position}/${octaveWrong.outcome}/${octaveWrong.wrongPitches.join(',')}`
   )
 
   // ---- PracticeTracker miss-freeze/resume flow ----

@@ -11,12 +11,19 @@ import {
   waterfallAdvanceBeat,
   waterfallFreezeReason,
   waterfallLaneRange,
+  waterfallNoteHeight,
+  waterfallNoteLeft,
+  waterfallNoteWidth,
   waterfallPreviewBeat,
   waterfallStartBeat,
   waterfallViewMetrics,
+  waterfallViewStorageKey,
+  sanitizeStoredWaterfallView,
   WATERFALL_BLACK_KEY_WIDTH_RATIO,
   WATERFALL_LOOKAHEAD_BEATS,
+  WATERFALL_NOTE_HORIZONTAL_INSET_RATIO,
   WATERFALL_PAN_STEP,
+  WATERFALL_PRESS_FLASH_MS,
   WATERFALL_ZOOM_MAX,
   WATERFALL_ZOOM_MIN,
   WATERFALL_ZOOM_STEP,
@@ -26,12 +33,13 @@ import {
 } from '~/lib/waterfall'
 
 /**
- * 全屏瀑布流练习轨道：只显示高音谱号音符，背景只画等宽白键轨道，不画黑键
- * 轨道/底色；黑键音符仍按真实键盘 x 几何（居中于相邻白键边界、宽度更窄）
- * 下落。所有下落音符块使用同一颜色；可见文字只有每个 C 音轨底部的半透明小
- * 标记。屏幕底边就是判定边缘；未开始/暂停时可直接拖动、滚轮/双指缩放、
- * 方向键与 + - 0 调整横向对齐，Esc 或顶部既有菜单/模式 tab 退出。当前目标
- * 落到底边或按错音时冻结，按对当前音后才继续。
+ * 全屏瀑布流练习轨道：只显示高音谱号音符，背景只画等宽白键轨道与边界线，
+ * 不画黑键轨道/底色；白键音符块在两条白键轨道线之间左右对称收进，黑键音符
+ * 仍按真实键盘几何居中于相邻白键边界线且更窄。下落块高度按真实音符时值换算。
+ * 所有下落音符块使用同一颜色；轨道/线条颜色使用半透明主题变量，可见文字只有
+ * 每个 C 音轨底部的半透明小标记。屏幕底边就是判定边缘；未开始/暂停时可直接
+ * 拖动、滚轮/双指缩放、方向键与 + - 0 调整横向对齐，Esc 或顶部既有菜单/模式
+ * tab 退出。当前目标落到底边或按错音时冻结，按对当前音后才继续。
  */
 const props = defineProps<{
   targets: PracticeTarget[]
@@ -40,6 +48,8 @@ const props = defineProps<{
   allNoteCount: number
   trebleNoteCount: number
   bassNoteCount: number
+  /** Per-score key for sessionStorage alignment persistence. */
+  scoreKey: string
 }>()
 
 const phase = computed(() => props.snapshot?.phase ?? 'idle')
@@ -120,10 +130,10 @@ function noteStyle(note: WaterfallFallingNote): Record<string, string> {
   const relative = note.onset - visualBeat.value
   const travelHeight = Math.max(24, stageHeight.value - 8)
   const bottomEdge = stageHeight.value - (relative / WATERFALL_LOOKAHEAD_BEATS) * travelHeight
-  const height = Math.min(96, Math.max(14, note.duration * (travelHeight / WATERFALL_LOOKAHEAD_BEATS)))
+  const height = waterfallNoteHeight(note.duration, travelHeight)
   return {
-    left: `${lane.left * whiteWidth}px`,
-    width: `${Math.max(0, lane.width * whiteWidth)}px`,
+    left: `${waterfallNoteLeft(lane, whiteWidth)}px`,
+    width: `${waterfallNoteWidth(lane, whiteWidth)}px`,
     top: `${bottomEdge - height}px`,
     height: `${height}px`
   }
@@ -141,6 +151,51 @@ const visibleNotes = computed(() => {
     return relative >= -0.02 && relative <= WATERFALL_LOOKAHEAD_BEATS + 0.05
   })
 })
+
+const pressFlashes = ref<{ id: number, midi: number, expiresAt: number }[]>([])
+const visiblePressFlashes = computed(() =>
+  pressFlashes.value.filter(flash => laneByMidi.value.has(flash.midi))
+)
+let lastPressSequence = 0
+let pressId = 0
+
+watch(
+  [() => props.snapshot?.pressSequence ?? 0, () => props.snapshot !== null],
+  ([sequence, hasSnapshot]) => {
+    if (!hasSnapshot) {
+      pressFlashes.value = []
+      lastPressSequence = 0
+      return
+    }
+    if (sequence < lastPressSequence) lastPressSequence = 0
+    if (sequence <= lastPressSequence) return
+    lastPressSequence = sequence
+    const pitches = props.snapshot?.pressedPitches ?? []
+    if (pitches.length === 0) return
+    const now = performance.now()
+    const next = pressFlashes.value.filter(flash => !pitches.includes(flash.midi))
+    for (const midi of pitches) {
+      next.push({ id: ++pressId, midi, expiresAt: now + WATERFALL_PRESS_FLASH_MS })
+    }
+    pressFlashes.value = next
+  }
+)
+
+function pressStyle(midi: number): Record<string, string> {
+  const lane = laneByMidi.value.get(midi)
+  if (lane === undefined) return {}
+  const whiteWidth = metrics.value.whiteWidth
+  return {
+    left: `${waterfallNoteLeft(lane, whiteWidth)}px`,
+    width: `${waterfallNoteWidth(lane, whiteWidth)}px`
+  }
+}
+
+function prunePressFlashes(now: number): void {
+  if (pressFlashes.value.length === 0) return
+  const remaining = pressFlashes.value.filter(flash => flash.expiresAt > now)
+  if (remaining.length !== pressFlashes.value.length) pressFlashes.value = remaining
+}
 
 watch(
   [phase, currentTargetIndex],
@@ -179,6 +234,7 @@ function frame(now: number): void {
     })
     if (Math.abs(next - visualBeat.value) > 1e-6) visualBeat.value = next
   }
+  prunePressFlashes(now)
   raf = requestAnimationFrame(frame)
 }
 
@@ -189,10 +245,47 @@ function measure(): void {
   stageHeight.value = element.clientHeight > 0 ? element.clientHeight : 420
 }
 
+function readStoredView(): WaterfallViewState | null {
+  if (!import.meta.client) return null
+  try {
+    const raw = window.sessionStorage.getItem(waterfallViewStorageKey(props.scoreKey))
+    if (raw === null) return null
+    return sanitizeStoredWaterfallView(JSON.parse(raw))
+  } catch {
+    return null
+  }
+}
+
+function writeStoredView(): void {
+  if (!import.meta.client) return
+  try {
+    window.sessionStorage.setItem(
+      waterfallViewStorageKey(props.scoreKey),
+      JSON.stringify({ zoom: view.value.zoom, panX: view.value.panX })
+    )
+  } catch {
+    // Storage can be unavailable in private browsing; in-memory alignment still works.
+  }
+}
+
+function restoreView(): void {
+  const stored = readStoredView()
+  if (stored === null) {
+    view.value = defaultWaterfallView()
+    return
+  }
+  const zoomed = setWaterfallZoom(defaultWaterfallView(), stored.zoom, geometry.value)
+  view.value = setWaterfallPan(zoomed, stored.panX, geometry.value)
+}
+
+watch(view, () => writeStoredView(), { deep: true })
+watch(() => props.scoreKey, () => restoreView())
+
 let resizeObserver: ResizeObserver | null = null
 onMounted(() => {
   measure()
   rootEl.value?.focus({ preventScroll: true })
+  restoreView()
   if (typeof ResizeObserver !== 'undefined' && stageEl.value !== null) {
     resizeObserver = new ResizeObserver(measure)
     resizeObserver.observe(stageEl.value)
@@ -350,8 +443,11 @@ function onWheel(event: WheelEvent): void {
     :data-min-midi="laneRange.minMidi"
     :data-max-midi="laneRange.maxMidi"
     :data-black-key-ratio="WATERFALL_BLACK_KEY_WIDTH_RATIO"
+    :data-note-inset-ratio="WATERFALL_NOTE_HORIZONTAL_INSET_RATIO"
     :data-hit-edge="'bottom'"
     :data-zoom="view.zoom.toFixed(2)"
+    :data-press-sequence="snapshot?.pressSequence ?? 0"
+    :data-pressed-midis="snapshot?.pressedPitches.join(',') ?? ''"
     :data-pan="Math.round(view.panX)"
     :data-max-pan="Math.round(metrics.maxPan)"
     :data-visual-beat="visualBeat.toFixed(3)"
@@ -377,7 +473,7 @@ function onWheel(event: WheelEvent): void {
         <div
           v-for="lane in whiteLanes"
           :key="lane.midi"
-          class="absolute inset-y-0 border-r border-neutral-300/70 bg-white dark:border-neutral-700 dark:bg-neutral-200"
+          class="absolute inset-y-0 bg-[var(--nf-waterfall-lane-fill)]"
           :style="laneStyle(lane)"
           data-test="waterfall-lane"
           :data-midi="lane.midi"
@@ -390,11 +486,25 @@ function onWheel(event: WheelEvent): void {
         >
           <span
             v-if="lane.midi % 12 === 0"
-            class="pointer-events-none absolute inset-x-0 bottom-1 select-none text-center text-[10px] leading-none font-medium text-neutral-500 opacity-60 dark:text-neutral-400"
+            class="pointer-events-none absolute inset-x-0 bottom-1 select-none text-center text-[10px] leading-none font-medium opacity-60"
+            :style="{ color: 'var(--nf-waterfall-c-label)' }"
             data-test="waterfall-c-label"
             :data-midi="lane.midi"
           >{{ lane.label }}</span>
         </div>
+
+        <div
+          v-for="index in laneRange.whiteCount + 1"
+          :key="`line-${index}`"
+          class="pointer-events-none absolute inset-y-0 z-[1] w-px"
+          :style="{
+            left: `${(index - 1) * metrics.whiteWidth}px`,
+            backgroundColor: 'var(--nf-waterfall-lane-line)',
+            transform: 'translateX(-0.5px)'
+          }"
+          data-test="waterfall-lane-line"
+          :data-boundary="index - 1"
+        />
 
         <div
           v-for="note in visibleNotes"
@@ -405,8 +515,19 @@ function onWheel(event: WheelEvent): void {
           :data-midi="note.midi"
           :data-label="note.label"
           :data-onset="note.onset"
+          :data-duration="note.duration.toFixed(4)"
           :data-target-index="note.targetIndex"
           :data-current="note.targetIndex === currentTargetIndex ? 'true' : 'false'"
+        />
+
+        <div
+          v-for="flash in visiblePressFlashes"
+          :key="flash.id"
+          class="pointer-events-none absolute bottom-0 z-[3] rounded-t-[4px] bg-amber-400 shadow-[0_0_16px_4px_rgba(245,158,11,0.55)] dark:bg-amber-300"
+          :style="{ ...pressStyle(flash.midi), height: '16px' }"
+          data-test="waterfall-press"
+          :data-midi="flash.midi"
+          :data-black="laneByMidi.get(flash.midi)?.black ? 'true' : 'false'"
         />
       </div>
 
