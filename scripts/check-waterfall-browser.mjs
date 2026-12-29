@@ -297,8 +297,11 @@ const waterfallState = () => evaluate(`(() => {
   const presses = [...root.querySelectorAll('[data-test="waterfall-press"]')].map(el => ({
     midi: Number(el.getAttribute('data-midi')),
     black: el.getAttribute('data-black') === 'true',
+    correct: el.getAttribute('data-correct') === 'true',
+    sequence: Number(el.getAttribute('data-sequence') ?? 0),
     rect: rectOf(el),
-    background: getComputedStyle(el).backgroundColor
+    background: getComputedStyle(el).backgroundColor,
+    backgroundImage: getComputedStyle(el).backgroundImage
   }))
   const cLabels = [...root.querySelectorAll('[data-test="waterfall-c-label"]')].map((el) => {
     const lane = el.closest('[data-test="waterfall-lane"]')
@@ -436,6 +439,15 @@ function colorAlpha(value) {
     return slash[2] === '%' ? valueNumber / 100 : valueNumber
   }
   return null
+}
+
+function gradientUsesColor(image, channels) {
+  const text = String(image ?? '').replace(/\s+/g, ' ').toLowerCase()
+  const rgbPattern = channels.join('\\s*,\\s*')
+  return text.includes('linear-gradient')
+    && text.includes('to top')
+    && new RegExp(`rgba?\\(\\s*${rgbPattern}`).test(text)
+    && new RegExp(`rgba\\(\\s*${rgbPattern}\\s*,\\s*0\\s*\\)`).test(text)
 }
 
 let report
@@ -726,25 +738,34 @@ try {
     const state = await waterfallState()
     return state?.freezeReason === 'wrong' ? state : null
   }, 5_000, 'waterfall wrong-key freeze')
+  await sleep(320)
+  const wrongHeld = await waterfallState()
+  const wrongHeldPress = wrongHeld?.presses.find(entry => entry.midi === 74) ?? null
+  await evaluate('window.__sendMidiOff(74)')
   const wrongPressClear = await waitFor(
     () => evaluate('!document.querySelector(\'[data-test="waterfall-press"]\')'),
     1_500,
-    'wrong press feedback clears',
+    'wrong press feedback clears on note-off',
     25
   )
   const wrongBeat = wrongFreeze?.visualBeat ?? Number.NaN
-  await sleep(450)
-  const stillWrong = await waterfallState()
+  const stillWrong = wrongHeld
   const wrongNote = stillWrong?.notes.find(note => note.current) ?? null
   const beforeCorrectBeat = stillWrong?.visualBeat ?? Number.NaN
   const beforeCorrectNextNote = stillWrong?.notes.find(note => note.midi === 73) ?? null
   check(
-    '按错音立即在对应轨道底部高亮并冻结等待当前目标，不推进进度且高亮自动清除',
+    '按错音在整条白键轨道底部显示红色向上渐变并保持到 note-off，冻结等待当前目标且不推进进度',
     wrongPress !== null
     && wrongPress.press.black === false
-    && closeTo(wrongPress.press.rect.left, whiteLanes[1].rect.left + whiteWidth * noteInsetRatio, 1.5)
-    && closeTo(wrongPress.press.rect.width, whiteWidth * (1 - 2 * noteInsetRatio), 1.5)
+    && wrongPress.press.correct === false
+    && closeTo(wrongPress.press.rect.left, whiteLanes[1].rect.left, 1.5)
+    && closeTo(wrongPress.press.rect.width, whiteWidth, 1.5)
     && closeTo(wrongPress.press.rect.bottom, wrongPress.stage?.bottom ?? Number.NaN, 1.5)
+    && closeTo(wrongPress.press.rect.height, 48, 1)
+    && gradientUsesColor(wrongPress.press.backgroundImage, [220, 38, 38])
+    && wrongHeldPress !== null
+    && wrongHeldPress.correct === false
+    && gradientUsesColor(wrongHeldPress.backgroundImage, [220, 38, 38])
     && wrongPressClear === true
     && wrongFreeze !== null
     && wrongFreeze.frozen === 'true'
@@ -759,7 +780,46 @@ try {
     && wrongNote.midi === 72
     && closeTo(wrongNote.rect.bottom, stillWrong.stageRect?.bottom ?? Number.NaN, 2)
     && wrongNote.background === initialNoteBackground,
-    `press=${wrongPress?.press.rect.left.toFixed(1)}/${wrongPress?.press.rect.width.toFixed(1)} bottom=${wrongPress?.press.rect.bottom}/${wrongPress?.stage?.bottom} clear=${wrongPressClear} beat=${wrongBeat}→${stillWrong?.visualBeat} pos=${stillWrong?.position} pressed=${wrongFreeze?.pressedMidis} bottom=${wrongNote?.rect.bottom} bg=${wrongNote?.background}`
+    `press=${wrongPress?.press.rect.left.toFixed(1)}/${wrongPress?.press.rect.width.toFixed(1)}/${wrongPress?.press.rect.height.toFixed(1)} bottom=${wrongPress?.press.rect.bottom}/${wrongPress?.stage?.bottom} grad=${wrongPress?.press.backgroundImage} held=${wrongHeldPress !== null} clear=${wrongPressClear} beat=${wrongBeat}→${stillWrong?.visualBeat} pos=${stillWrong?.position} pressed=${wrongFreeze?.pressedMidis}`
+  )
+
+  await evaluate('window.__sendMidi(76)')
+  await waitFor(async () => {
+    const state = await waterfallState()
+    return state?.presses.some(entry => entry.midi === 76) ? state : null
+  }, 1_500, 'simultaneous key 76 feedback', 20)
+  await evaluate('window.__sendMidi(74)')
+  const multiHeld = await waitFor(async () => {
+    const state = await waterfallState()
+    return state && state.presses.length === 2 && state.presses.some(entry => entry.midi === 74) ? state : null
+  }, 1_500, 'two simultaneous held keys feedback', 20)
+  const seq76Before = multiHeld?.presses.find(entry => entry.midi === 76)?.sequence ?? 0
+  await evaluate('window.__sendMidi(76)')
+  const retriggered = await waitFor(async () => {
+    const state = await waterfallState()
+    const press76 = state?.presses.find(entry => entry.midi === 76)
+    return state && state.presses.length === 2 && press76 !== undefined && press76.sequence > seq76Before
+      ? state
+      : null
+  }, 1_500, 'repeated held key retrigger feedback', 20)
+  await evaluate('window.__sendMidiOff(74)')
+  const releaseOne = await waitFor(async () => {
+    const state = await waterfallState()
+    return state && state.presses.length === 1 && state.presses[0].midi === 76 ? state : null
+  }, 1_500, 'release one held key keeps other feedback', 20)
+  await evaluate('window.__sendMidiOff(76)')
+  const releaseAll = await waitFor(async () => {
+    const state = await waterfallState()
+    return state && state.presses.length === 0 ? state : null
+  }, 1_500, 'release all held keys clears feedback', 20)
+  check(
+    '多个 MIDI 键同时按住时各自显示红色渐变反馈，松开一个只清除该键，重复按下刷新该键',
+    multiHeld !== null
+    && multiHeld.presses.every(entry => entry.correct === false && gradientUsesColor(entry.backgroundImage, [220, 38, 38]))
+    && retriggered !== null
+    && releaseOne !== null
+    && releaseAll !== null,
+    `multi=${multiHeld?.presses.map(entry => `${entry.midi}:${entry.correct}:${entry.sequence}`).join(',')} seq76=${seq76Before} retrigger=${retriggered?.presses.map(entry => `${entry.midi}:${entry.sequence}`).join(',')} releaseOne=${releaseOne?.presses.map(entry => entry.midi).join(',')} releaseAll=${releaseAll?.presses.length}`
   )
   await screenshot('waterfall-frozen-wrong.png')
 
@@ -773,10 +833,14 @@ try {
     const state = await waterfallState()
     return state?.position === 1 && state.currentMidi === '73' && state.freezeReason !== 'wrong' ? state : null
   }, 8_000, 'waterfall resume after correct key')
+  await sleep(320)
+  const correctHeld = await waterfallState()
+  const correctHeldPress = correctHeld?.presses.find(entry => entry.midi === 72) ?? null
+  await evaluate('window.__sendMidiOff(72)')
   const correctFlashClear = await waitFor(
     () => evaluate('!document.querySelector(\'[data-test="waterfall-press"]\')'),
     1_500,
-    'correct press feedback clears',
+    'correct press feedback clears on note-off',
     25
   )
   const advancedNote = advanced?.notes.find(note => note.current) ?? null
@@ -801,11 +865,17 @@ try {
     `beat=${beforeCorrectBeat}->${advanced?.visualBeat} nextNoteBottom=${beforeCorrectNextNote?.rect.bottom.toFixed(1)}->${advancedNote?.rect.bottom.toFixed(1)} noteTop=${advancedNote?.rect.top.toFixed(1)}`
   )
   check(
-    '按对当前目标时对应白键轨道底部高亮、冻结解除并推进到下一个高音谱号音（黑键音符居中变窄下落）',
+    '按对当前目标时整条白键轨道底部显示绿色向上渐变并保持到 note-off，冻结解除并推进到下一个高音谱号音（黑键音符居中变窄下落）',
     correctPress !== null
-    && closeTo(correctPress.press.rect.left, whiteLanes[0].rect.left + whiteWidth * noteInsetRatio, 1.5)
-    && closeTo(correctPress.press.rect.width, whiteWidth * (1 - 2 * noteInsetRatio), 1.5)
+    && correctPress.press.correct === true
+    && closeTo(correctPress.press.rect.left, whiteLanes[0].rect.left, 1.5)
+    && closeTo(correctPress.press.rect.width, whiteWidth, 1.5)
     && closeTo(correctPress.press.rect.bottom, correctPress.stage?.bottom ?? Number.NaN, 1.5)
+    && closeTo(correctPress.press.rect.height, 48, 1)
+    && gradientUsesColor(correctPress.press.backgroundImage, [22, 163, 74])
+    && correctHeldPress !== null
+    && correctHeldPress.correct === true
+    && gradientUsesColor(correctHeldPress.backgroundImage, [22, 163, 74])
     && correctFlashClear === true
     && advanced !== null
     && advanced.total === 7
@@ -823,7 +893,7 @@ try {
     && advancedNote.duration === 2
     && closeTo(advancedNote.rect.height, 2 * pxPerBeat, 1.5)
     && advancedNote.background === initialNoteBackground,
-    `flash=${correctPress?.press.rect.left.toFixed(1)}/${correctPress?.press.rect.width.toFixed(1)}/${correctPress?.press.rect.bottom} clear=${correctFlashClear} pos=${advanced?.position} current=${advanced?.currentMidi} note=${advancedNote?.rect.left.toFixed(1)}/${advancedNote?.rect.width.toFixed(1)} center=${advancedNote?.rect.centerX.toFixed(1)} boundary=${boundary73} blackLanes=${advancedBlackLanes.length} white=${whiteWidthAdvanced.toFixed(1)} height=${advancedNote?.rect.height.toFixed(1)}/expected=${(2 * pxPerBeat).toFixed(1)}`
+    `flash=${correctPress?.press.rect.left.toFixed(1)}/${correctPress?.press.rect.width.toFixed(1)}/${correctPress?.press.rect.height.toFixed(1)} grad=${correctPress?.press.backgroundImage} held=${correctHeldPress !== null} clear=${correctFlashClear} pos=${advanced?.position} current=${advanced?.currentMidi} note=${advancedNote?.rect.left.toFixed(1)}/${advancedNote?.rect.width.toFixed(1)} center=${advancedNote?.rect.centerX.toFixed(1)} boundary=${boundary73} blackLanes=${advancedBlackLanes.length} white=${whiteWidthAdvanced.toFixed(1)} height=${advancedNote?.rect.height.toFixed(1)}/expected=${(2 * pxPerBeat).toFixed(1)}`
   )
 
   await click('[data-test="transport-toggle"]')
@@ -885,10 +955,13 @@ try {
 
   const midiStep = async (midi, expectedPosition, expectedCurrent) => {
     await evaluate(`window.__sendMidi(${midi})`)
-    return waitFor(async () => {
-      const state = await waterfallState()
-      return state?.position === expectedPosition && state.currentMidi === expectedCurrent ? state : null
+    const state = await waitFor(async () => {
+      const current = await waterfallState()
+      return current?.position === expectedPosition && current.currentMidi === expectedCurrent ? current : null
     }, 5_000, `midi step ${midi}->${expectedPosition}`)
+    await evaluate(`window.__sendMidiOff(${midi})`)
+    await sleep(45)
+    return state
   }
 
   await midiStep(72, 1, '73')
@@ -902,10 +975,11 @@ try {
     const state = await waterfallState()
     return state?.position === 2 && state.currentMidi === '74' ? state : null
   }, 5_000, 'midi black key advance')
+  await evaluate('window.__sendMidiOff(73)')
   const blackPressClear = await waitFor(
     () => evaluate('!document.querySelector(\'[data-test="waterfall-press"]\')'),
     1_500,
-    'black press feedback clears',
+    'black press feedback clears on note-off',
     25
   )
   await midiStep(74, 3, '76')
@@ -921,32 +995,37 @@ try {
     const state = await waterfallState()
     return state?.position === 5 && state.currentMidi === '72' ? state : null
   }, 5_000, 'repeated same pitch advances')
-  await midiStep(72, 6, '72,76')
+  await evaluate('window.__sendMidiOff(72)')
   const repeatClear = await waitFor(
     () => evaluate('!document.querySelector(\'[data-test="waterfall-press"]\')'),
     1_500,
-    'repeat feedback clears',
+    'repeat feedback clears on note-off',
     25
   )
+  await midiStep(72, 6, '72,76')
   await evaluate('window.__sendMidi(48)')
   const lowWrong = await waitFor(async () => {
     const state = await waterfallState()
     return state?.freezeReason === 'wrong' ? state : null
   }, 5_000, 'low midi key wrong freeze')
   const lowWrongPressCount = await evaluate('document.querySelectorAll(\'[data-test="waterfall-press"]\').length')
+  await evaluate('window.__sendMidiOff(48)')
   await evaluate('window.__sendMidi(72)')
   const completed = await waitFor(async () => {
     const state = await waterfallState()
     return state?.phase === 'idle' && state.position === 0 && state.currentMidi === '72' ? state : null
   }, 8_000, 'waterfall completes after final chord')
   check(
-    '真实 MIDI 路径支持力度 0/note-off 忽略、同音重复推进、和弦目标、低音错键冻结与按键底部高亮',
+    '真实 MIDI 路径支持力度 0/note-off 忽略、同音重复推进、和弦目标、低音错键冻结与按键底部渐变高亮',
     ignoredControls
     && blackPress !== null
     && blackPress.press.black === true
+    && blackPress.press.correct === true
+    && gradientUsesColor(blackPress.press.backgroundImage, [22, 163, 74])
     && closeTo(blackPress.press.rect.centerX, boundary73, 1)
-    && closeTo(blackPress.press.rect.width, whiteWidth * 0.62 * (1 - 2 * noteInsetRatio), 1.5)
+    && closeTo(blackPress.press.rect.width, whiteWidth * 0.62, 1.5)
     && closeTo(blackPress.press.rect.bottom, blackPress.stage?.bottom ?? Number.NaN, 1.5)
+    && closeTo(blackPress.press.rect.height, 48, 1)
     && blackPressClear === true
     && repeatPress !== null
     && beforeRepeat !== null
@@ -961,7 +1040,7 @@ try {
     && completed !== null
     && completed.total === 7
     && completed.textWithoutLabels === '',
-    `ignored=${ignoredControls} blackFlash=${blackPress?.press.rect.centerX.toFixed(1)}/${blackPress?.press.rect.width.toFixed(1)}/${blackPress?.press.rect.bottom} clear=${blackPressClear} repeatSeq=${beforeRepeat?.pressSequence}->${afterRepeat?.pressSequence} repeatClear=${repeatClear} low=${lowWrong?.position}/${lowWrong?.currentMidi}/${lowWrong?.pressedMidis}/${lowWrongPressCount} completed=${completed?.state}/${completed?.position}/${completed?.currentMidi}/${completed?.total}`
+    `ignored=${ignoredControls} blackFlash=${blackPress?.press.rect.centerX.toFixed(1)}/${blackPress?.press.rect.width.toFixed(1)}/${blackPress?.press.rect.height.toFixed(1)}/${blackPress?.press.rect.bottom} grad=${blackPress?.press.backgroundImage} clear=${blackPressClear} repeatSeq=${beforeRepeat?.pressSequence}->${afterRepeat?.pressSequence} repeatClear=${repeatClear} low=${lowWrong?.position}/${lowWrong?.currentMidi}/${lowWrong?.pressedMidis}/${lowWrongPressCount} completed=${completed?.state}/${completed?.position}/${completed?.currentMidi}/${completed?.total}`
   )
 
   await dispatchWaterfallKey('+')

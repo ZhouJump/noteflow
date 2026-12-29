@@ -14,6 +14,10 @@
   --nf-waterfall-lane-fill: rgba(15, 23, 42, 0.045);
   --nf-waterfall-lane-line: rgba(15, 23, 42, 0.16);
   --nf-waterfall-c-label: #475569;
+  --nf-waterfall-press-correct: rgba(22, 163, 74, 0.82);
+  --nf-waterfall-press-correct-fade: rgba(22, 163, 74, 0);
+  --nf-waterfall-press-wrong: rgba(220, 38, 38, 0.82);
+  --nf-waterfall-press-wrong-fade: rgba(220, 38, 38, 0);
 }
 
 .dark {
@@ -25,6 +29,10 @@
   --nf-waterfall-lane-fill: rgba(248, 250, 252, 0.055);
   --nf-waterfall-lane-line: rgba(248, 250, 252, 0.18);
   --nf-waterfall-c-label: #cbd5e1;
+  --nf-waterfall-press-correct: rgba(74, 222, 128, 0.78);
+  --nf-waterfall-press-correct-fade: rgba(74, 222, 128, 0);
+  --nf-waterfall-press-wrong: rgba(248, 113, 113, 0.78);
+  --nf-waterfall-press-wrong-fade: rgba(248, 113, 113, 0);
 }
 
 @theme static {

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { PracticeSnapshot } from '~/composables/usePractice'
+import type { PracticePressState, PracticeSnapshot } from '~/composables/usePractice'
 import type { PracticeTarget } from '~/lib/audio/practice'
 import {
   buildWaterfallNotes,
@@ -152,49 +152,71 @@ const visibleNotes = computed(() => {
   })
 })
 
-const pressFlashes = ref<{ id: number, midi: number, expiresAt: number }[]>([])
-const visiblePressFlashes = computed(() =>
-  pressFlashes.value.filter(flash => laneByMidi.value.has(flash.midi))
-)
+interface PressFlash extends PracticePressState {
+  expiresAt: number
+}
+
+const transientFlashes = ref<PressFlash[]>([])
 let lastPressSequence = 0
-let pressId = 0
 
 watch(
   [() => props.snapshot?.pressSequence ?? 0, () => props.snapshot !== null],
   ([sequence, hasSnapshot]) => {
     if (!hasSnapshot) {
-      pressFlashes.value = []
+      transientFlashes.value = []
       lastPressSequence = 0
       return
     }
     if (sequence < lastPressSequence) lastPressSequence = 0
     if (sequence <= lastPressSequence) return
     lastPressSequence = sequence
-    const pitches = props.snapshot?.pressedPitches ?? []
-    if (pitches.length === 0) return
-    const now = performance.now()
-    const next = pressFlashes.value.filter(flash => !pitches.includes(flash.midi))
-    for (const midi of pitches) {
-      next.push({ id: ++pressId, midi, expiresAt: now + WATERFALL_PRESS_FLASH_MS })
+    // MIDI feedback persists directly from snapshot pressStates until key release.
+    if (props.snapshot?.pressHeld === true) {
+      transientFlashes.value = []
+      return
     }
-    pressFlashes.value = next
+    const states = props.snapshot?.pressStates ?? []
+    if (states.length === 0) return
+    const now = performance.now()
+    const next = transientFlashes.value.filter(flash => !states.some(state => state.midi === flash.midi))
+    for (const state of states) {
+      next.push({
+        midi: state.midi,
+        correct: state.correct,
+        sequence: state.sequence,
+        expiresAt: now + WATERFALL_PRESS_FLASH_MS
+      })
+    }
+    transientFlashes.value = next
   }
 )
 
-function pressStyle(midi: number): Record<string, string> {
-  const lane = laneByMidi.value.get(midi)
+const activePresses = computed<PracticePressState[]>(() => {
+  if (props.snapshot?.pressHeld === true) return props.snapshot.pressStates ?? []
+  return transientFlashes.value
+})
+const visiblePresses = computed(() =>
+  activePresses.value.filter(press => laneByMidi.value.has(press.midi))
+)
+
+function pressStyle(press: PracticePressState): Record<string, string> {
+  const lane = laneByMidi.value.get(press.midi)
   if (lane === undefined) return {}
   const whiteWidth = metrics.value.whiteWidth
+  const gradient = press.correct
+    ? 'linear-gradient(to top, var(--nf-waterfall-press-correct) 0%, var(--nf-waterfall-press-correct-fade) 100%)'
+    : 'linear-gradient(to top, var(--nf-waterfall-press-wrong) 0%, var(--nf-waterfall-press-wrong-fade) 100%)'
   return {
-    left: `${waterfallNoteLeft(lane, whiteWidth)}px`,
-    width: `${waterfallNoteWidth(lane, whiteWidth)}px`
+    left: `${lane.left * whiteWidth}px`,
+    width: `${Math.max(0, lane.width * whiteWidth)}px`,
+    backgroundImage: gradient
   }
 }
 
 function prunePressFlashes(now: number): void {
-  if (pressFlashes.value.length === 0) return
-  const remaining = pressFlashes.value.filter(flash => flash.expiresAt > now)
-  if (remaining.length !== pressFlashes.value.length) pressFlashes.value = remaining
+  if (props.snapshot?.pressHeld === true || transientFlashes.value.length === 0) return
+  const remaining = transientFlashes.value.filter(flash => flash.expiresAt > now)
+  if (remaining.length !== transientFlashes.value.length) transientFlashes.value = remaining
 }
 
 watch(
@@ -539,13 +561,15 @@ function onWheel(event: WheelEvent): void {
         />
 
         <div
-          v-for="flash in visiblePressFlashes"
-          :key="flash.id"
-          class="pointer-events-none absolute bottom-0 z-[3] rounded-t-[4px] bg-amber-400 shadow-[0_0_16px_4px_rgba(245,158,11,0.55)] dark:bg-amber-300"
-          :style="{ ...pressStyle(flash.midi), height: '16px' }"
+          v-for="press in visiblePresses"
+          :key="`${press.sequence}:${press.midi}`"
+          class="pointer-events-none absolute bottom-0 z-[3]"
+          :style="{ ...pressStyle(press), height: '48px' }"
           data-test="waterfall-press"
-          :data-midi="flash.midi"
-          :data-black="laneByMidi.get(flash.midi)?.black ? 'true' : 'false'"
+          :data-midi="press.midi"
+          :data-correct="press.correct ? 'true' : 'false'"
+          :data-sequence="press.sequence"
+          :data-black="laneByMidi.get(press.midi)?.black ? 'true' : 'false'"
         />
       </div>
 

@@ -134,13 +134,19 @@ export async function openMidiSession(): Promise<MidiSession> {
   }
 
   const queue: QueuedMidiFrame[] = []
+  const held = new Set<number>()
   const inputs = new Map<string, MidiInputLike>()
   let closed = false
 
   const onMessage = (event: { data: ArrayLike<number> | null }): void => {
     if (closed || event.data === null) return
     const note = parseMidiMessage(event.data)
-    if (note === null || note.type !== 'on') return
+    if (note === null) return
+    if (note.type === 'off') {
+      held.delete(note.midi)
+      return
+    }
+    held.add(note.midi)
     // 两帧稳定音高让跟踪器确认起音；随后补一帧静音重新布防，保证同音重复、
     // 快速连按和密集音序都能各自成为一次新起音。
     const frames: QueuedMidiFrame[] = []
@@ -186,8 +192,9 @@ export async function openMidiSession(): Promise<MidiSession> {
     },
     frame(at: number): PitchFrame {
       const entry = closed ? undefined : queue.shift()
+      const heldMidis = [...held].sort((left, right) => left - right)
       if (entry === undefined || entry.midi === null) {
-        return { frequency: null, clarity: 0, rms: 0, at }
+        return { frequency: null, clarity: 0, rms: 0, at, heldMidis }
       }
       return {
         frequency: frequencyForMidi(entry.midi),
@@ -195,16 +202,19 @@ export async function openMidiSession(): Promise<MidiSession> {
         rms: NOTE_RMS,
         at,
         midi: entry.midi,
-        keyOnset: entry.keyOnset
+        keyOnset: entry.keyOnset,
+        heldMidis
       }
     },
     reset(): void {
       queue.length = 0
+      held.clear()
     },
     close(): void {
       if (closed) return
       closed = true
       queue.length = 0
+      held.clear()
       access.onstatechange = null
       for (const input of inputs.values()) input.onmidimessage = null
       inputs.clear()

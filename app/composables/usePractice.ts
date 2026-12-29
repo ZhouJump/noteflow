@@ -33,6 +33,12 @@ export type PracticePhase = 'idle' | 'starting' | 'listening' | 'paused' | 'erro
 /** 当前用的检测器：复音模型能分开和弦，退回单音时只能听出一个音。 */
 export type PracticeEngine = 'idle' | 'polyphonic' | 'single'
 
+export interface PracticePressState {
+  midi: number
+  correct: boolean
+  sequence: number
+}
+
 export interface PracticeSnapshot {
   phase: PracticePhase
   /** 0 基：下一个要演奏的目标。 */
@@ -46,8 +52,12 @@ export interface PracticeSnapshot {
   engine: PracticeEngine
   /** Wrong MIDI pitches detected since the last correct hit / target advance. */
   wrongPitches: number[]
-  /** Pitches from the most recent key press / detected onset; used for lane-bottom feedback. */
+  /** Pitches currently pressed (MIDI held keys) or from the most recent detected onset. */
   pressedPitches: number[]
+  /** Active press states with correct/wrong classification for lane-bottom gradient feedback. */
+  pressStates: PracticePressState[]
+  /** True when feedback is key-held (MIDI note-on until note-off); false for transient mic flashes. */
+  pressHeld: boolean
   /** Monotonic counter bumped on every key press so feedback restarts even for repeated notes. */
   pressSequence: number
   /** Latest detected input/onset timestamp, or null before input / after rearm or seek. */
@@ -83,16 +93,58 @@ export function usePractice(
   let generation = 0
   let lastKey = ''
   let pressedPitches: number[] = []
+  let pressStates: PracticePressState[] = []
+  let pressHeld = false
   let pressSequence = 0
   let lastMicMidi: number | null = null
 
-  function recordPress(pitches: readonly number[]): void {
-    const next = [...new Set(
+  function normalizePitches(pitches: readonly number[]): number[] {
+    return [...new Set(
       pitches.filter(pitch => Number.isFinite(pitch)).map(pitch => Math.round(pitch))
     )].sort((left, right) => left - right)
-    if (next.length === 0) return
-    pressedPitches = next
+  }
+
+  function targetAccepts(target: PracticeTarget | null, midi: number): boolean {
+    return target?.pitches.some(pitch => pitch === midi || Math.abs(pitch - midi) === 12) ?? false
+  }
+
+  /** MIDI held key: keep feedback until note-off, refresh sequence on retrigger. */
+  function recordMidiPress(midi: number, target: PracticeTarget | null): void {
+    if (!Number.isFinite(midi)) return
+    const rounded = Math.round(midi)
     pressSequence += 1
+    const entry: PracticePressState = {
+      midi: rounded,
+      correct: target?.pitches.includes(rounded) ?? false,
+      sequence: pressSequence
+    }
+    pressStates = [...pressStates.filter(item => item.midi !== rounded), entry]
+      .sort((left, right) => left.midi - right.midi)
+    pressedPitches = pressStates.map(item => item.midi)
+    pressHeld = true
+  }
+
+  /** Drop held-key states that were released (note-off / velocity-0 note-on). */
+  function syncHeldMidis(heldMidis: readonly number[]): void {
+    const held = new Set(normalizePitches(heldMidis))
+    const next = pressStates.filter(item => held.has(item.midi))
+    if (next.length === pressStates.length) return
+    pressStates = next
+    pressedPitches = pressStates.map(item => item.midi)
+  }
+
+  /** Microphone onset: transient feedback replaced by the latest detected press. */
+  function recordTransientPress(pitches: readonly number[], target: PracticeTarget | null): void {
+    const next = normalizePitches(pitches)
+    if (next.length === 0) return
+    pressSequence += 1
+    pressStates = next.map(midi => ({
+      midi,
+      correct: targetAccepts(target, midi),
+      sequence: pressSequence
+    }))
+    pressedPitches = next
+    pressHeld = false
   }
 
   function release(): void {
@@ -128,6 +180,8 @@ export function usePractice(
     snapshot.value = null
     lastKey = ''
     pressedPitches = []
+    pressStates = []
+    pressHeld = false
     pressSequence = 0
     lastMicMidi = null
     options.onComplete?.()
@@ -142,13 +196,18 @@ export function usePractice(
     const activityBucket = update.activityAt === null
       ? ''
       : Math.floor(update.activityAt / 250)
+    const pressKey = pressStates
+      .map(item => `${item.midi}:${item.correct ? 1 : 0}:${item.sequence}`)
+      .join(',')
     const key = [
       update.position,
       update.outcome,
       update.stale,
       update.wrongPitches.join(','),
       activityBucket,
-      pressSequence
+      pressSequence,
+      pressHeld ? 'h' : 't',
+      pressKey
     ].join('|')
     if (key === lastKey) return
     lastKey = key
@@ -165,6 +224,8 @@ export function usePractice(
       engine: engine.value,
       wrongPitches: update.wrongPitches,
       pressedPitches: [...pressedPitches],
+      pressStates: pressStates.map(item => ({ ...item })),
+      pressHeld,
       pressSequence,
       activityAt: update.activityAt,
       error: null
@@ -185,7 +246,10 @@ export function usePractice(
         if (!running || tracker === null || token !== generation) return
         const at = performance.now()
         const frame = session.frame(at)
-        if (frame.keyOnset === true && frame.midi !== undefined) recordPress([frame.midi])
+        if (frame.keyOnset === true && frame.midi !== undefined) {
+          recordMidiPress(frame.midi, tracker.state().current)
+        }
+        if (frame.heldMidis !== undefined) syncHeldMidis(frame.heldMidis)
         const update = tracker.push(frame)
         publish(update)
         if (update.done) return
@@ -237,7 +301,9 @@ export function usePractice(
         if (!running || tracker === null || token !== generation) return
         // 一次推理会带回好几帧，逐帧推进；完成后的帧不再需要。
         for (const event of frames) {
-          if (event.onsets !== undefined && event.onsets.length > 0) recordPress(event.onsets)
+          if (event.onsets !== undefined && event.onsets.length > 0) {
+            recordTransientPress(event.onsets, tracker.state().current)
+          }
           const update = tracker.push({
             frequency: null,
             clarity: 1,
@@ -289,7 +355,7 @@ export function usePractice(
       const [frequency, clarity] = detector.findPitch(frame, audioContext.sampleRate)
       if (frequency > 0 && clarity >= 0.6 && rms >= 0.0015) {
         const detected = Math.round(midiForFrequency(frequency))
-        if (detected !== lastMicMidi) recordPress([detected])
+        if (detected !== lastMicMidi) recordTransientPress([detected], tracker.state().current)
         lastMicMidi = detected
       } else if (rms < 0.0008) {
         lastMicMidi = null
@@ -318,6 +384,8 @@ export function usePractice(
     const token = ++generation
     error.value = null
     pressedPitches = []
+    pressStates = []
+    pressHeld = input === 'midi'
     pressSequence = 0
     lastMicMidi = null
     const targets = filterTargetsByHand(buildPracticeTargets(notes()), options.handMode?.() ?? 'both')
@@ -336,6 +404,8 @@ export function usePractice(
         engine: 'idle',
         wrongPitches: [],
         pressedPitches: [],
+        pressStates: [],
+        pressHeld: false,
         pressSequence: 0,
         activityAt: null,
         error: error.value
@@ -358,6 +428,8 @@ export function usePractice(
       engine: 'idle',
       wrongPitches: [],
       pressedPitches: [],
+      pressStates: [],
+      pressHeld,
       pressSequence: 0,
       activityAt: null,
       error: null
@@ -385,6 +457,8 @@ export function usePractice(
         engine: 'idle',
         wrongPitches: [],
         pressedPitches: [],
+        pressStates: [],
+        pressHeld: false,
         pressSequence: 0,
         activityAt: null,
         error: error.value
@@ -402,6 +476,8 @@ export function usePractice(
     snapshot.value = null
     lastKey = ''
     pressedPitches = []
+    pressStates = []
+    pressHeld = false
     pressSequence = 0
     lastMicMidi = null
   }
@@ -428,6 +504,8 @@ export function usePractice(
         stale: false,
         wrongPitches: [],
         pressedPitches: [],
+        pressStates: [],
+        pressHeld,
         activityAt: null
       }
     }
@@ -448,6 +526,8 @@ export function usePractice(
         phase: 'listening',
         wrongPitches: [],
         pressedPitches: [],
+        pressStates: [],
+        pressHeld,
         activityAt: null
       }
     }

@@ -221,6 +221,8 @@ export interface PitchFrame {
   midi?: number
   /** 这次 MIDI 按键排队里的第一帧，用于在按下瞬间触发轨道反馈。 */
   keyOnset?: boolean
+  /** MIDI 当前仍按住的键（note-on 加入，note-off / 力度 0 移除）。 */
+  heldMidis?: number[]
 }
 
 export type TrackerOutcome = 'idle' | 'quiet' | 'unmatched' | 'partial' | 'matched' | 'octave' | 'jumped' | 'done'
